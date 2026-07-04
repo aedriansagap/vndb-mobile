@@ -125,11 +125,54 @@ export const fetchUserList = async (token: string, userId: string) => {
       body: JSON.stringify({
         user: userId,
         results: 20,
-        fields: "id, vn.id, vn.title, vn.alttitle, vn.image.url, vn.image.sexual, vn.image.violence, vn.description, vn.rating, vn.tags.id, vn.tags.rating, vn.tags.spoiler, vote",
+        fields: "id, vn.id, vn.title, vn.alttitle, vn.image.url, vn.image.sexual, vn.image.violence, vn.description, vn.rating, vn.tags.id, vn.tags.rating, vn.tags.spoiler, vote, labels.id, labels.label",
       }),
     });
     if (!response.ok) throw new Error('Failed to fetch list');
     return await response.json();
+  } catch (error) {
+    throw error;
+  }
+};
+
+export const fetchUserListEntry = async (token: string, userId: string, vnId: string) => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/ulist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Token ${token}`,
+      },
+      body: JSON.stringify({
+        user: userId,
+        filters: ['vn', '=', ['id', '=', vnId]],
+        results: 1,
+        fields: "id, vote, labels.id, labels.label",
+      }),
+    });
+    if (!response.ok) throw new Error('Failed to fetch list entry');
+    return await response.json();
+  } catch (error) {
+    throw error;
+  }
+};
+
+export const updateUserList = async (
+  token: string, 
+  vnId: string, 
+  options: { labels_set?: number[]; labels_unset?: number[]; vote?: number | null }
+) => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/ulist/${vnId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Token ${token}`,
+      },
+      body: JSON.stringify(options),
+    });
+    if (!response.ok) throw new Error('Failed to update user list');
+    return true;
   } catch (error) {
     throw error;
   }

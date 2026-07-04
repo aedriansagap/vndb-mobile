@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Image, ScrollView, ActivityIndicator, TouchableOpacity } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ArrowLeft, Star } from 'lucide-react-native';
 import { FadeInView } from '../components/animations/FadeInView';
 import { ScaleButton } from '../components/animations/ScaleButton';
-import { fetchVNCharacters, fetchVNReleases, fetchTags, Character, Release, Tag, VN } from '../api/vndb';
+import { fetchVNCharacters, fetchVNReleases, fetchTags, Character, Release, Tag, VN, fetchUserListEntry, updateUserList, fetchAuthInfo } from '../api/vndb';
 import { colors, spacing, borderRadius } from '../theme/colors';
 
 export const DetailsScreen = ({ route, navigation }: any) => {
@@ -19,7 +20,27 @@ export const DetailsScreen = ({ route, navigation }: any) => {
   const [loadingReleases, setLoadingReleases] = useState(true);
   const [loadingTags, setLoadingTags] = useState(true);
 
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [userVote, setUserVote] = useState<number | null>(null);
+  const [userLabels, setUserLabels] = useState<number[]>([]);
+  const [isUpdatingList, setIsUpdatingList] = useState(false);
+
   useEffect(() => {
+    AsyncStorage.getItem('@vndb_auth_token').then(token => {
+      if (token) {
+        setAuthToken(token);
+        fetchAuthInfo(token).then(info => {
+          return fetchUserListEntry(token, info.id, vn.id);
+        }).then(listData => {
+          if (listData && listData.results && listData.results.length > 0) {
+            const entry = listData.results[0];
+            setUserVote(entry.vote || null);
+            setUserLabels(entry.labels ? entry.labels.map((l: any) => l.id) : []);
+          }
+        }).catch(err => console.log('Failed to fetch user list entry:', err));
+      }
+    });
+
     // Fetch Characters
     fetchVNCharacters(vn.id)
       .then(data => setCharacters(data.results))
@@ -68,8 +89,110 @@ export const DetailsScreen = ({ route, navigation }: any) => {
     </ScrollView>
   );
 
+  const handleUpdateList = async (vote?: number | null, labelToggle?: number) => {
+    if (!authToken) return;
+    setIsUpdatingList(true);
+    
+    let newLabels = [...userLabels];
+    let labels_set: number[] = [];
+    let labels_unset: number[] = [];
+    
+    if (labelToggle) {
+      if (newLabels.includes(labelToggle)) {
+        labels_unset.push(labelToggle);
+        newLabels = newLabels.filter(l => l !== labelToggle);
+      } else {
+        labels_set.push(labelToggle);
+        newLabels.push(labelToggle);
+        if ([1, 2, 3, 4].includes(labelToggle)) {
+          const exclusive = [1, 2, 3, 4].filter(l => l !== labelToggle);
+          exclusive.forEach(l => {
+            if (newLabels.includes(l)) {
+              labels_unset.push(l);
+              newLabels = newLabels.filter(nl => nl !== l);
+            }
+          });
+        }
+      }
+    }
+    
+    let targetVote = vote !== undefined ? vote : userVote;
+
+    try {
+      await updateUserList(authToken, vn.id, {
+        vote: targetVote,
+        ...(labels_set.length > 0 && { labels_set }),
+        ...(labels_unset.length > 0 && { labels_unset })
+      });
+      setUserVote(targetVote);
+      setUserLabels(newLabels);
+    } catch (e) {
+      console.log('Failed to update list', e);
+    } finally {
+      setIsUpdatingList(false);
+    }
+  };
+
   const renderAbout = () => (
     <View style={styles.tabContent}>
+      {authToken && (
+        <View style={styles.userListSection}>
+          <Text style={styles.sectionTitle}>Your List</Text>
+          <View style={styles.listControls}>
+            <Text style={styles.controlLabel}>Status</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.statusScroll}>
+              {[
+                { id: 1, label: 'Playing' },
+                { id: 2, label: 'Finished' },
+                { id: 3, label: 'Stalled' },
+                { id: 4, label: 'Dropped' },
+                { id: 5, label: 'Wishlist' },
+                { id: 6, label: 'Blacklist' }
+              ].map(status => {
+                const isActive = userLabels.includes(status.id);
+                return (
+                  <TouchableOpacity 
+                    key={status.id}
+                    style={[styles.statusPill, isActive && styles.statusPillActive]}
+                    onPress={() => handleUpdateList(undefined, status.id)}
+                    disabled={isUpdatingList}
+                  >
+                    <Text style={[styles.statusText, isActive && styles.statusTextActive]}>{status.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+            
+            <View style={styles.scoreControl}>
+              <Text style={styles.controlLabel}>Score</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scoreScroll}>
+                 <TouchableOpacity 
+                    style={[styles.scorePill, userVote === null && styles.scorePillActive]}
+                    onPress={() => handleUpdateList(null, undefined)}
+                    disabled={isUpdatingList}
+                  >
+                    <Text style={[styles.scoreText, userVote === null && styles.scoreTextActive]}>None</Text>
+                  </TouchableOpacity>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(score => {
+                  const apiVote = score * 10;
+                  const isActive = userVote === apiVote;
+                  return (
+                    <TouchableOpacity 
+                      key={score}
+                      style={[styles.scorePill, isActive && styles.scorePillActive]}
+                      onPress={() => handleUpdateList(apiVote, undefined)}
+                      disabled={isUpdatingList}
+                    >
+                      <Text style={[styles.scoreText, isActive && styles.scoreTextActive]}>{score}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </View>
+        </View>
+      )}
+
       <Text style={styles.sectionTitle}>Synopsis</Text>
       <Text style={styles.description}>
         {vn.description ? vn.description.replace(/\[[^\]]+\]/g, '') : 'No description available.'}
@@ -368,5 +491,73 @@ const styles = StyleSheet.create({
   emptyText: {
     color: colors.textMuted,
     fontStyle: 'italic',
+  },
+  userListSection: {
+    marginBottom: spacing.xl,
+    backgroundColor: colors.surface,
+    padding: spacing.md,
+    borderRadius: borderRadius.md,
+  },
+  listControls: {
+    marginTop: spacing.sm,
+  },
+  controlLabel: {
+    color: colors.textMuted,
+    fontSize: 14,
+    marginBottom: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  statusScroll: {
+    flexDirection: 'row',
+  },
+  statusPill: {
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: borderRadius.round,
+    marginRight: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  statusPillActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  statusText: {
+    color: colors.text,
+    fontSize: 14,
+  },
+  statusTextActive: {
+    color: '#FFF',
+    fontWeight: 'bold',
+  },
+  scoreControl: {
+    marginTop: spacing.md,
+  },
+  scoreScroll: {
+    flexDirection: 'row',
+  },
+  scorePill: {
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: borderRadius.round,
+    marginRight: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    minWidth: 44,
+    alignItems: 'center',
+  },
+  scorePillActive: {
+    backgroundColor: colors.secondary,
+    borderColor: colors.secondary,
+  },
+  scoreText: {
+    color: colors.text,
+    fontSize: 14,
+  },
+  scoreTextActive: {
+    color: '#111',
+    fontWeight: 'bold',
   },
 });
