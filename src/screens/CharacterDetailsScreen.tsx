@@ -1,45 +1,472 @@
-import React from 'react';
-import { View, Text, StyleSheet, Image, ScrollView, TouchableOpacity } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  ActivityIndicator,
+  Linking,
+  Share,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { ArrowLeft } from 'lucide-react-native';
-import { Character } from '../api/vndb';
+import {
+  ArrowLeft,
+  Cake,
+  ChevronRight,
+  Droplet,
+  ExternalLink,
+  Eye,
+  Mic,
+  Ruler,
+  Scale,
+  Share2,
+  Sparkles,
+  Star,
+  User as UserIcon,
+} from 'lucide-react-native';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { Character, fetchCharacterDetails } from '../api/vndb';
+import { RootStackParamList } from '../navigation/types';
+import { SafeImage } from '../components/SafeImage';
+import { VndbText } from '../components/VndbText';
+import { ScaleButton } from '../components/animations/ScaleButton';
+import { FadeInView } from '../components/animations/FadeInView';
+import { SpoilerLevel, usePreferences } from '../context/PreferencesContext';
+import {
+  formatBirthday,
+  formatBloodType,
+  formatCharacterRole,
+  formatGender,
+  formatMeasurements,
+  formatRating,
+  formatReleaseYear,
+  formatSex,
+} from '../utils/vndbFormatters';
 import { colors, spacing, borderRadius } from '../theme/colors';
 
-export const CharacterDetailsScreen = ({ route, navigation }: any) => {
-  const { character } = route.params as { character: Character };
+type CharacterDetailsProps = NativeStackScreenProps<
+  RootStackParamList,
+  'CharacterDetails'
+>;
+
+export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
+  route,
+  navigation,
+}) => {
+  const insets = useSafeAreaInsets();
+  const { defaultSpoilerLevel, blurNsfw } = usePreferences();
+
+  const initialChar = route.params.character;
+  const charId = route.params.characterId || initialChar?.id || '';
+  const voiceActors = route.params.voiceActors || [];
+
+  const [character, setCharacter] = useState<Character | null>(
+    initialChar || null
+  );
+  const [loading, setLoading] = useState(true);
+  const [spoilerLevel, setSpoilerLevel] =
+    useState<SpoilerLevel>(defaultSpoilerLevel);
+
+  useEffect(() => {
+    if (!charId) return;
+    let mounted = true;
+    setLoading(true);
+    fetchCharacterDetails(charId)
+      .then((res) => {
+        if (mounted && res) setCharacter(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [charId]);
+
+  const handleShare = () => {
+    if (!charId) return;
+    const url = `https://vndb.org/${charId}`;
+    Share.share({
+      title: character?.name || charId,
+      message: `${character?.name || 'Character'} on VNDB: ${url}`,
+      url,
+    }).catch(() => {});
+  };
+
+  const handleOpenVndb = () => {
+    if (!charId) return;
+    Linking.openURL(`https://vndb.org/${charId}`).catch(() => {});
+  };
+
+  // Structured physical & biographical stats
+  const statItems = useMemo(() => {
+    if (!character) return [];
+    const items: {
+      label: string;
+      value: string;
+      Icon: React.ComponentType<{ color?: string; size?: number }>;
+      color: string;
+    }[] = [];
+
+    const genderStr =
+      formatGender(character.gender, spoilerLevel > 0) ||
+      formatSex(character.sex, spoilerLevel > 0);
+    if (genderStr) {
+      items.push({
+        label: 'Gender',
+        value: genderStr,
+        Icon: UserIcon,
+        color: colors.secondary,
+      });
+    }
+    if (character.age !== null && character.age !== undefined) {
+      items.push({
+        label: 'Age',
+        value: `${character.age} yrs`,
+        Icon: Sparkles,
+        color: colors.primary,
+      });
+    }
+    const bday = formatBirthday(character.birthday);
+    if (bday) {
+      items.push({
+        label: 'Birthday',
+        value: bday,
+        Icon: Cake,
+        color: colors.gold,
+      });
+    }
+    const blood = formatBloodType(character.blood_type);
+    if (blood) {
+      items.push({
+        label: 'Blood Type',
+        value: blood,
+        Icon: Droplet,
+        color: colors.error,
+      });
+    }
+    if (character.height) {
+      items.push({
+        label: 'Height',
+        value: `${character.height} cm`,
+        Icon: Ruler,
+        color: colors.accent,
+      });
+    }
+    if (character.weight) {
+      items.push({
+        label: 'Weight',
+        value: `${character.weight} kg`,
+        Icon: Scale,
+        color: colors.info,
+      });
+    }
+    const meas = formatMeasurements(
+      character.bust,
+      character.waist,
+      character.hips,
+      character.cup
+    );
+    if (meas) {
+      items.push({
+        label: 'Measurements',
+        value: meas,
+        Icon: Ruler,
+        color: colors.primary,
+      });
+    }
+
+    return items;
+  }, [character, spoilerLevel]);
+
+  // Grouped Traits
+  const groupedTraits = useMemo(() => {
+    const map: Record<string, { id: string; name: string; spoiler: number }[]> =
+      {};
+    (character?.traits || [])
+      .filter((t) => !t.lie)
+      .filter((t) => t.spoiler <= spoilerLevel)
+      .filter((t) => !(blurNsfw && t.sexual))
+      .forEach((t) => {
+        const group = t.group_name || 'General';
+        if (!map[group]) map[group] = [];
+        if (!map[group].some((x) => x.id === t.id)) {
+          map[group].push({ id: t.id, name: t.name, spoiler: t.spoiler });
+        }
+      });
+    return Object.entries(map);
+  }, [character?.traits, spoilerLevel, blurNsfw]);
+
+  // Deduplicated Visual Novel Appearances
+  const vnAppearances = useMemo(() => {
+    const seen = new Set<string>();
+    return (character?.vns || [])
+      .filter((v) => v.spoiler <= spoilerLevel)
+      .filter((v) => {
+        if (seen.has(v.id)) return false;
+        seen.add(v.id);
+        return true;
+      });
+  }, [character?.vns, spoilerLevel]);
 
   return (
     <View style={styles.container}>
-      <ScrollView bounces={false} contentContainerStyle={{ paddingBottom: spacing.xxl }}>
-        {/* Cover Image Header */}
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: spacing.xxl + insets.bottom }}
+      >
+        {/* Portrait Hero */}
         <View style={styles.headerContainer}>
-          {character.image?.url ? (
-            <Image source={{ uri: character.image.url }} style={styles.coverImage} resizeMode="cover" />
-          ) : (
-            <View style={[styles.coverImage, { backgroundColor: colors.surfaceLight }]} />
-          )}
+          <SafeImage
+            uri={character?.image?.url}
+            sexual={character?.image?.sexual}
+            violence={character?.image?.violence}
+            style={styles.coverImage}
+            resizeMode="cover"
+            allowReveal
+          />
           <LinearGradient
-            colors={['rgba(13,13,18,0.1)', 'rgba(13,13,18,0.8)', colors.background]}
+            colors={[
+              'rgba(9, 9, 15, 0.25)',
+              'rgba(9, 9, 15, 0.65)',
+              colors.background,
+            ]}
+            locations={[0, 0.6, 1]}
             style={styles.gradient}
           />
-          
-          <TouchableOpacity 
-            style={styles.backButton} 
-            onPress={() => navigation.goBack()}
+
+          {/* Floating Safe-Area Controls */}
+          <View
+            style={[
+              styles.topBar,
+              { paddingTop: Math.max(insets.top, spacing.md) + spacing.xs },
+            ]}
           >
-            <ArrowLeft color={colors.text} size={24} />
-          </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.circleBtn}
+              onPress={() => navigation.goBack()}
+            >
+              <ArrowLeft color={colors.text} size={22} />
+            </TouchableOpacity>
+            <View style={styles.topBarRight}>
+              <TouchableOpacity style={styles.circleBtn} onPress={handleShare}>
+                <Share2 color={colors.text} size={19} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.circleBtn}
+                onPress={handleOpenVndb}
+              >
+                <ExternalLink color={colors.text} size={19} />
+              </TouchableOpacity>
+            </View>
+          </View>
         </View>
 
-        {/* Info Content */}
+        {/* Character Info Body */}
         <View style={styles.contentContainer}>
-          <Text style={styles.title}>{character.name}</Text>
-          {character.original && <Text style={styles.altTitle}>{character.original}</Text>}
+          <FadeInView delay={0} duration={260} slideUpOffset={10}>
+            <Text style={styles.title}>{character?.name || 'Loading...'}</Text>
+            {character?.original ? (
+              <Text style={styles.altTitle}>{character.original}</Text>
+            ) : null}
 
-          <Text style={styles.sectionTitle}>About</Text>
-          <Text style={styles.description}>
-            {character.description ? character.description.replace(/\[[^\]]+\]/g, '') : 'No description available.'}
-          </Text>
+            {character?.aliases && character.aliases.length > 0 ? (
+              <Text style={styles.aliases}>
+                Also known as: {character.aliases.join(' · ')}
+              </Text>
+            ) : null}
+
+            {/* Voice Actor Banner */}
+            {voiceActors.length > 0 && (
+              <View style={styles.vaBanner}>
+                <View style={styles.vaIconCircle}>
+                  <Mic color={colors.accent} size={16} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.vaLabel}>Voiced By</Text>
+                  <Text style={styles.vaNames}>
+                    {voiceActors
+                      .map((v) =>
+                        v.original ? `${v.name} (${v.original})` : v.name
+                      )
+                      .join(', ')}
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {/* Profile Stats Grid */}
+            {statItems.length > 0 && (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Profile</Text>
+                <View style={styles.statsGrid}>
+                  {statItems.map(({ label, value, Icon, color }) => (
+                    <View key={label} style={styles.statTile}>
+                      <View style={styles.statTileHeader}>
+                        <Icon color={color} size={13} />
+                        <Text style={styles.statTileLabel}>{label}</Text>
+                      </View>
+                      <Text style={styles.statTileValue}>{value}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {/* Biography */}
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Biography</Text>
+              <View style={styles.card}>
+                <VndbText text={character?.description} />
+              </View>
+            </View>
+
+            {/* Spoiler Level Control */}
+            <View style={styles.spoilerBar}>
+              <Eye color={colors.textMuted} size={14} />
+              <Text style={styles.spoilerBarLabel}>Trait & Role Spoilers:</Text>
+              {([0, 1, 2] as SpoilerLevel[]).map((lvl) => (
+                <TouchableOpacity
+                  key={lvl}
+                  style={[
+                    styles.spoilerBtn,
+                    spoilerLevel === lvl && styles.spoilerBtnActive,
+                  ]}
+                  onPress={() => setSpoilerLevel(lvl)}
+                >
+                  <Text
+                    style={[
+                      styles.spoilerBtnText,
+                      spoilerLevel === lvl && styles.spoilerBtnTextActive,
+                    ]}
+                  >
+                    {lvl === 0 ? 'None' : lvl === 1 ? 'Minor' : 'All'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Character Traits */}
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Traits</Text>
+              {loading && groupedTraits.length === 0 ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : groupedTraits.length === 0 ? (
+                <Text style={styles.emptyText}>No traits listed.</Text>
+              ) : (
+                <View style={styles.card}>
+                  {groupedTraits.map(([group, traits], idx) => (
+                    <View
+                      key={group}
+                      style={[
+                        styles.traitGroup,
+                        idx === groupedTraits.length - 1 && {
+                          borderBottomWidth: 0,
+                          paddingBottom: 0,
+                        },
+                      ]}
+                    >
+                      <Text style={styles.traitGroupLabel}>{group}</Text>
+                      <View style={styles.traitChipWrap}>
+                        {traits.map((t) => (
+                          <View
+                            key={t.id}
+                            style={[
+                              styles.traitChip,
+                              t.spoiler > 0 && styles.traitChipSpoiler,
+                            ]}
+                          >
+                            <Text style={styles.traitChipText}>{t.name}</Text>
+                            {t.spoiler > 0 && (
+                              <Text style={styles.traitSpoilerDot}>!</Text>
+                            )}
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+
+            {/* Visual Novel Appearances */}
+            {vnAppearances.length > 0 && (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>
+                  Appears In ({vnAppearances.length})
+                </Text>
+                {vnAppearances.map((vn) => {
+                  const roleInfo = formatCharacterRole(vn.role);
+                  return (
+                    <ScaleButton
+                      key={vn.id}
+                      style={styles.vnCard}
+                      onPress={() =>
+                        navigation.push('Details', {
+                          vnId: vn.id,
+                          vn: {
+                            id: vn.id,
+                            title: vn.title,
+                            alttitle: vn.alttitle || null,
+                            released: vn.released,
+                            rating: vn.rating ?? null,
+                            image: vn.image || null,
+                            description: null,
+                          },
+                        })
+                      }
+                    >
+                      <SafeImage
+                        uri={vn.image?.thumbnail || vn.image?.url}
+                        sexual={vn.image?.sexual}
+                        violence={vn.image?.violence}
+                        style={styles.vnThumb}
+                        compactBadge
+                      />
+                      <View style={styles.vnBody}>
+                        <View style={styles.vnRolePill}>
+                          <Text style={styles.vnRoleText}>
+                            {roleInfo.label}
+                          </Text>
+                        </View>
+                        <Text style={styles.vnTitle} numberOfLines={2}>
+                          {vn.title}
+                        </Text>
+                        <View style={styles.vnMeta}>
+                          {vn.rating ? (
+                            <View style={styles.vnRating}>
+                              <Star
+                                color={colors.gold}
+                                fill={colors.gold}
+                                size={11}
+                              />
+                              <Text style={styles.vnRatingText}>
+                                {formatRating(vn.rating)}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {formatReleaseYear(vn.released) ? (
+                            <Text style={styles.vnYear}>
+                              {formatReleaseYear(vn.released)}
+                            </Text>
+                          ) : null}
+                        </View>
+                      </View>
+                      <ChevronRight
+                        color={colors.textMuted}
+                        size={18}
+                        style={{ marginRight: spacing.sm }}
+                      />
+                    </ScaleButton>
+                  );
+                })}
+              </View>
+            )}
+          </FadeInView>
         </View>
       </ScrollView>
     </View>
@@ -53,7 +480,7 @@ const styles = StyleSheet.create({
   },
   headerContainer: {
     width: '100%',
-    height: 500, // Characters usually have taller portraits
+    height: 440,
     position: 'relative',
   },
   coverImage: {
@@ -62,47 +489,269 @@ const styles = StyleSheet.create({
   },
   gradient: {
     position: 'absolute',
+    top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    height: '100%',
   },
-  backButton: {
+  topBar: {
     position: 'absolute',
-    top: 50,
-    left: 20,
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: spacing.md,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  topBarRight: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  circleBtn: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(9, 9, 15, 0.72)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
     justifyContent: 'center',
     alignItems: 'center',
   },
   contentContainer: {
-    padding: spacing.lg,
-    marginTop: -100,
+    paddingHorizontal: spacing.md,
+    marginTop: -95,
   },
   title: {
-    fontSize: 32,
+    fontSize: 30,
     fontWeight: '900',
     color: colors.text,
-    marginBottom: spacing.xs,
+    letterSpacing: -0.4,
   },
   altTitle: {
-    fontSize: 18,
+    fontSize: 16,
     color: colors.textMuted,
-    marginBottom: spacing.lg,
+    marginTop: 3,
+  },
+  aliases: {
+    fontSize: 12.5,
+    color: colors.textSubtle,
+    marginTop: 6,
+    fontStyle: 'italic',
+  },
+  vaBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm + 4,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    borderRadius: borderRadius.lg,
+    padding: spacing.md,
+    marginTop: spacing.md,
+  },
+  vaIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.accentMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  vaLabel: {
+    color: colors.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  vaNames: {
+    color: colors.text,
+    fontSize: 14.5,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  section: {
+    marginTop: spacing.lg,
   },
   sectionTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
+    fontSize: 17,
+    fontWeight: '800',
     color: colors.text,
-    marginTop: spacing.md,
     marginBottom: spacing.sm,
   },
-  description: {
-    fontSize: 15,
+  card: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.lg,
+    padding: spacing.md,
+  },
+  statsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginHorizontal: -spacing.xs,
+  },
+  statTile: {
+    width: '47%',
+    margin: '1.5%',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.md,
+    padding: spacing.sm + 4,
+  },
+  statTileHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 4,
+  },
+  statTileLabel: {
     color: colors.textMuted,
-    lineHeight: 24,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  statTileValue: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  spoilerBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: spacing.lg,
+  },
+  spoilerBarLabel: {
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: '600',
+    marginRight: 2,
+  },
+  spoilerBtn: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: borderRadius.sm,
+  },
+  spoilerBtnActive: {
+    backgroundColor: colors.surfaceLight,
+    borderColor: colors.primaryBorder,
+  },
+  spoilerBtnText: {
+    color: colors.textMuted,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  spoilerBtnTextActive: {
+    color: colors.primary,
+  },
+  traitGroup: {
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  traitGroupLabel: {
+    color: colors.secondary,
+    fontSize: 12,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: spacing.xs + 2,
+  },
+  traitChipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  traitChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: borderRadius.round,
+  },
+  traitChipSpoiler: {
+    borderColor: colors.primaryBorder,
+    backgroundColor: colors.primaryMuted,
+  },
+  traitChipText: {
+    color: colors.textSecondary,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  traitSpoilerDot: {
+    color: colors.primary,
+    fontSize: 11,
+    fontWeight: '900',
+  },
+  vnCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.lg,
+    overflow: 'hidden',
+    marginBottom: spacing.sm,
+  },
+  vnThumb: {
+    width: 72,
+    height: 98,
+  },
+  vnBody: {
+    flex: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  vnRolePill: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.accentMuted,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: borderRadius.xs,
+    marginBottom: 4,
+  },
+  vnRoleText: {
+    color: colors.accent,
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
+  vnTitle: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  vnMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    marginTop: 5,
+  },
+  vnRating: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  vnRatingText: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  vnYear: {
+    color: colors.textMuted,
+    fontSize: 12,
+  },
+  emptyText: {
+    color: colors.textMuted,
+    fontStyle: 'italic',
+    fontSize: 13.5,
   },
 });

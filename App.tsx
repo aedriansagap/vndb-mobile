@@ -1,23 +1,27 @@
 import React from 'react';
-import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
+import { NavigationContainer, DarkTheme as NavDarkTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { Home, Search, User } from 'lucide-react-native';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { Compass, Search, User } from 'lucide-react-native';
 
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SearchScreen } from './src/screens/SearchScreen';
 import { DetailsScreen } from './src/screens/DetailsScreen';
 import { CharacterDetailsScreen } from './src/screens/CharacterDetailsScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
+import { PreferencesProvider } from './src/context/PreferencesContext';
+import { MainTabParamList, RootStackParamList } from './src/navigation/types';
 import { colors } from './src/theme/colors';
 
-const Stack = createNativeStackNavigator();
-const Tab = createBottomTabNavigator();
+const Stack = createNativeStackNavigator<RootStackParamList>();
+const Tab = createBottomTabNavigator<MainTabParamList>();
 
-const DarkTheme = {
-  ...DefaultTheme,
+const AppDarkTheme = {
+  ...NavDarkTheme,
   colors: {
-    ...DefaultTheme.colors,
+    ...NavDarkTheme.colors,
     background: colors.background,
     card: colors.surface,
     text: colors.text,
@@ -27,6 +31,9 @@ const DarkTheme = {
 };
 
 function TabNavigator() {
+  const insets = useSafeAreaInsets();
+  const bottomPadding = Math.max(insets.bottom, 8);
+
   return (
     <Tab.Navigator
       screenOptions={{
@@ -34,36 +41,48 @@ function TabNavigator() {
         tabBarStyle: {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
-          height: 60,
-          paddingBottom: 8,
+          borderTopWidth: 1,
+          height: 58 + bottomPadding,
+          paddingBottom: bottomPadding,
           paddingTop: 8,
+        },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '700',
+          marginTop: 2,
         },
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.textMuted,
       }}
     >
-      <Tab.Screen 
-        name="HomeTab" 
-        component={HomeScreen} 
+      <Tab.Screen
+        name="HomeTab"
+        component={HomeScreen}
         options={{
-          tabBarLabel: 'Home',
-          tabBarIcon: ({ color, size }) => <Home color={color} size={size} />
+          tabBarLabel: 'Discover',
+          tabBarIcon: ({ color, size }) => (
+            <Compass color={color} size={size - 1} />
+          ),
         }}
       />
-      <Tab.Screen 
-        name="SearchTab" 
-        component={SearchScreen} 
+      <Tab.Screen
+        name="SearchTab"
+        component={SearchScreen}
         options={{
           tabBarLabel: 'Search',
-          tabBarIcon: ({ color, size }) => <Search color={color} size={size} />
+          tabBarIcon: ({ color, size }) => (
+            <Search color={color} size={size - 1} />
+          ),
         }}
       />
-      <Tab.Screen 
-        name="ProfileTab" 
-        component={ProfileScreen} 
+      <Tab.Screen
+        name="ProfileTab"
+        component={ProfileScreen}
         options={{
           tabBarLabel: 'Profile',
-          tabBarIcon: ({ color, size }) => <User color={color} size={size} />
+          tabBarIcon: ({ color, size }) => (
+            <User color={color} size={size - 1} />
+          ),
         }}
       />
     </Tab.Navigator>
@@ -72,16 +91,25 @@ function TabNavigator() {
 
 export default function App() {
   return (
-    <NavigationContainer theme={DarkTheme}>
-      <Stack.Navigator
-        screenOptions={{
-          headerShown: false,
-        }}
-      >
-        <Stack.Screen name="Main" component={TabNavigator} />
-        <Stack.Screen name="Details" component={DetailsScreen} />
-        <Stack.Screen name="CharacterDetails" component={CharacterDetailsScreen} />
-      </Stack.Navigator>
-    </NavigationContainer>
+    <SafeAreaProvider>
+      <PreferencesProvider>
+        <StatusBar style="light" />
+        <NavigationContainer theme={AppDarkTheme}>
+          <Stack.Navigator
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: colors.background },
+            }}
+          >
+            <Stack.Screen name="Main" component={TabNavigator} />
+            <Stack.Screen name="Details" component={DetailsScreen} />
+            <Stack.Screen
+              name="CharacterDetails"
+              component={CharacterDetailsScreen}
+            />
+          </Stack.Navigator>
+        </NavigationContainer>
+      </PreferencesProvider>
+    </SafeAreaProvider>
   );
 }
