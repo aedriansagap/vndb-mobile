@@ -9,12 +9,19 @@ import {
   TouchableOpacity,
   ScrollView,
   Modal,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import {
+  AlertCircle,
   BookOpen,
+  Building2,
   Clock,
   Compass,
+  RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -34,6 +41,7 @@ import {
   searchTags,
   searchVNsAdvanced,
 } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { VnCard } from '../components/VnCard';
 import { SafeImage } from '../components/SafeImage';
@@ -45,6 +53,7 @@ import {
   FILTER_LENGTHS,
   FILTER_PLATFORMS,
   formatCharacterRole,
+  formatDevStatus,
   formatLanguage,
   formatPlatform,
 } from '../utils/vndbFormatters';
@@ -122,6 +131,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const {
+    defaultSpoilerLevel,
     recentSearches,
     addRecentSearch,
     removeRecentSearch,
@@ -130,7 +140,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
   const [mode, setMode] = useState<SearchMode>('vn');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [sort, setSort] = useState<SortOption>('rating');
+  const [sortExplicit, setSortExplicit] = useState(false);
   const [platform, setPlatform] = useState<string | null>(null);
   const [language, setLanguage] = useState<string | null>(null);
   const [length, setLength] = useState<number | null>(null);
@@ -139,40 +151,85 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     id: string;
     name: string;
   } | null>(null);
+  const [selectedProducer, setSelectedProducer] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
 
+  // Staged draft state for Filter Modal (prevents firing API calls until Apply is tapped)
   const [filterModalVisible, setFilterModalVisible] = useState(false);
+  const [draftSort, setDraftSort] = useState<SortOption>('rating');
+  const [draftSortExplicit, setDraftSortExplicit] = useState(false);
+  const [draftPlatform, setDraftPlatform] = useState<string | null>(null);
+  const [draftLanguage, setDraftLanguage] = useState<string | null>(null);
+  const [draftLength, setDraftLength] = useState<number | null>(null);
+  const [draftDevStatus, setDraftDevStatus] = useState<number | null>(null);
+  const [draftTag, setDraftTag] = useState<{ id: string; name: string } | null>(
+    null
+  );
+  const [draftProducer, setDraftProducer] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+
   const [tagQuery, setTagQuery] = useState('');
   const [tagResults, setTagResults] = useState<Tag[]>([]);
   const [loadingTags, setLoadingTags] = useState(false);
 
-  const [vns, setVns] = useState<VN[]>([]);
-  const [characters, setCharacters] = useState<Character[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Debounce free-text input before triggering cached TanStack Query requests
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 360);
+    return () => clearTimeout(timer);
+  }, [query]);
 
-  // React to navigation params (e.g. tapping a tag or platform from DetailsScreen)
+  // React to navigation params (e.g. tapping a tag, platform, language, or developer from DetailsScreen)
   useEffect(() => {
     const params = route.params;
     if (!params) return;
 
-    if (params.initialTagId) {
-      setMode('vn');
-      setSelectedTag({
-        id: params.initialTagId,
-        name: params.initialTagName || params.initialTagId,
-      });
-      setSort('rating');
-    }
-    if (params.initialPlatform) {
-      setMode('vn');
-      setPlatform(params.initialPlatform);
-    }
-    if (params.initialQuery !== undefined) {
-      setQuery(params.initialQuery);
-    }
+    const hasIncomingFilter = Boolean(
+      params.initialTagId ||
+        params.initialPlatform ||
+        params.initialLanguage ||
+        params.initialProducerId ||
+        params.initialQuery !== undefined
+    );
+    if (!hasIncomingFilter) return;
+
+    // Reset stale filters so cross-navigation lands on a clean scoped query
+    const nextQuery = params.initialQuery ?? '';
+    setMode('vn');
+    setQuery(nextQuery);
+    setDebouncedQuery(nextQuery.trim());
+    setSelectedTag(
+      params.initialTagId
+        ? {
+            id: params.initialTagId,
+            name: params.initialTagName || params.initialTagId,
+          }
+        : null
+    );
+    setPlatform(params.initialPlatform ?? null);
+    setLanguage(params.initialLanguage ?? null);
+    setSelectedProducer(
+      params.initialProducerId
+        ? {
+            id: params.initialProducerId,
+            name: params.initialProducerName || params.initialProducerId,
+          }
+        : null
+    );
+    setLength(null);
+    setDevStatus(null);
+    setSort('rating');
+    setSortExplicit(false);
   }, [route.params]);
 
   const activeFilterCount = useMemo(() => {
@@ -182,97 +239,131 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     if (length) count++;
     if (devStatus !== null) count++;
     if (selectedTag) count++;
+    if (selectedProducer) count++;
     return count;
-  }, [platform, language, length, devStatus, selectedTag]);
+  }, [platform, language, length, devStatus, selectedTag, selectedProducer]);
+
+  const draftFilterCount = useMemo(() => {
+    let count = 0;
+    if (draftPlatform) count++;
+    if (draftLanguage) count++;
+    if (draftLength) count++;
+    if (draftDevStatus !== null) count++;
+    if (draftTag) count++;
+    if (draftProducer) count++;
+    return count;
+  }, [
+    draftPlatform,
+    draftLanguage,
+    draftLength,
+    draftDevStatus,
+    draftTag,
+    draftProducer,
+  ]);
 
   const hasActiveSearch =
-    query.trim().length > 0 || (mode === 'vn' && activeFilterCount > 0);
+    debouncedQuery.length > 0 || (mode === 'vn' && activeFilterCount > 0);
 
-  const runSearch = useCallback(
-    async (pageNum: number) => {
-      if (!hasActiveSearch) {
-        setVns([]);
-        setCharacters([]);
-        setHasMore(false);
-        setError(null);
-        return;
-      }
+  const effectiveSort: SortOption =
+    !sortExplicit && debouncedQuery.length > 0 && activeFilterCount === 0
+      ? 'searchrank'
+      : sort;
 
-      try {
-        if (pageNum === 1) setLoading(true);
-        else setLoadingMore(true);
-        setError(null);
-
-        if (mode === 'vn') {
-          const data = await searchVNsAdvanced({
-            query,
-            sort: query.trim() && sort === 'rating' && activeFilterCount === 0 ? 'searchrank' : sort,
-            page: pageNum,
-            platform,
-            language,
-            length,
-            tagId: selectedTag?.id || null,
-            devStatus,
-          });
-          if (pageNum === 1) {
-            setVns(data.results);
-          } else {
-            setVns((prev) => {
-              const seen = new Set(prev.map((v) => v.id));
-              return [...prev, ...data.results.filter((v) => !seen.has(v.id))];
-            });
-          }
-          setHasMore(Boolean(data.more));
-        } else {
-          const data = await searchCharacters(query, pageNum);
-          if (pageNum === 1) {
-            setCharacters(data.results);
-          } else {
-            setCharacters((prev) => {
-              const seen = new Set(prev.map((c) => c.id));
-              return [...prev, ...data.results.filter((c) => !seen.has(c.id))];
-            });
-          }
-          setHasMore(Boolean(data.more));
-        }
-
-        setPage(pageNum);
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Search failed';
-        setError(message);
-      } finally {
-        setLoading(false);
-        setLoadingMore(false);
-      }
-    },
-    [
-      hasActiveSearch,
-      mode,
-      query,
-      sort,
-      activeFilterCount,
+  const vnSearchParams = useMemo(
+    () => ({
+      query: debouncedQuery,
+      sort: effectiveSort,
       platform,
       language,
       length,
-      selectedTag,
+      tagId: selectedTag?.id || null,
+      producerId: selectedProducer?.id || null,
+      devStatus,
+    }),
+    [
+      debouncedQuery,
+      effectiveSort,
+      platform,
+      language,
+      length,
+      selectedTag?.id,
+      selectedProducer?.id,
       devStatus,
     ]
   );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      runSearch(1);
-      if (query.trim().length >= 2) {
-        addRecentSearch(query.trim());
+  const vnSearchQuery = useInfiniteQuery({
+    queryKey: queryKeys.vnSearch(vnSearchParams),
+    enabled: mode === 'vn' && hasActiveSearch,
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      searchVNsAdvanced({
+        ...vnSearchParams,
+        page: pageParam,
+        signal,
+      }),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
+
+  const charSearchQuery = useInfiniteQuery({
+    queryKey: queryKeys.characterSearch(debouncedQuery),
+    enabled: mode === 'character' && debouncedQuery.length > 0,
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      searchCharacters(debouncedQuery, pageParam, signal),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
+
+  const vns = useMemo(() => {
+    const seen = new Set<string>();
+    const list: VN[] = [];
+    for (const page of vnSearchQuery.data?.pages ?? []) {
+      for (const item of page.results) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
+        }
       }
-    }, 420);
+    }
+    return list;
+  }, [vnSearchQuery.data]);
 
-    return () => clearTimeout(timer);
-  }, [runSearch, query, addRecentSearch]);
+  const characters = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Character[] = [];
+    for (const page of charSearchQuery.data?.pages ?? []) {
+      for (const item of page.results) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
+        }
+      }
+    }
+    return list;
+  }, [charSearchQuery.data]);
 
-  // Tag live search inside filter modal
+  const activeQuery = mode === 'vn' ? vnSearchQuery : charSearchQuery;
+  const activeCount = mode === 'vn' ? vns.length : characters.length;
+  const loading = activeQuery.isPending && activeCount === 0;
+  const loadingMore = activeQuery.isFetchingNextPage;
+  const error =
+    activeQuery.isError && activeCount === 0
+      ? activeQuery.error instanceof Error
+        ? activeQuery.error.message
+        : 'Search failed'
+      : null;
+  const loadMoreError = activeQuery.isFetchNextPageError
+    ? activeQuery.error instanceof Error
+      ? activeQuery.error.message
+      : 'Failed to load more results'
+    : null;
+
+  // Tag live search inside filter modal with AbortController
   useEffect(() => {
     if (!filterModalVisible) return;
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
       if (tagQuery.trim().length < 2) {
         setTagResults([]);
@@ -280,17 +371,63 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       }
       try {
         setLoadingTags(true);
-        const data = await searchTags(tagQuery.trim());
-        setTagResults(data.results);
+        const data = await searchTags(tagQuery.trim(), controller.signal);
+        if (!controller.signal.aborted) {
+          setTagResults(data.results);
+        }
       } catch {
-        setTagResults([]);
+        if (!controller.signal.aborted) {
+          setTagResults([]);
+        }
       } finally {
-        setLoadingTags(false);
+        if (!controller.signal.aborted) {
+          setLoadingTags(false);
+        }
       }
-    }, 350);
+    }, 320);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [tagQuery, filterModalVisible]);
+
+  const openFilterModal = () => {
+    setDraftSort(sort);
+    setDraftSortExplicit(sortExplicit);
+    setDraftPlatform(platform);
+    setDraftLanguage(language);
+    setDraftLength(length);
+    setDraftDevStatus(devStatus);
+    setDraftTag(selectedTag);
+    setDraftProducer(selectedProducer);
+    setTagQuery('');
+    setTagResults([]);
+    setFilterModalVisible(true);
+  };
+
+  const applyDraftFilters = () => {
+    setSort(draftSort);
+    setSortExplicit(draftSortExplicit);
+    setPlatform(draftPlatform);
+    setLanguage(draftLanguage);
+    setLength(draftLength);
+    setDevStatus(draftDevStatus);
+    setSelectedTag(draftTag);
+    setSelectedProducer(draftProducer);
+    setFilterModalVisible(false);
+  };
+
+  const resetDraftFilters = () => {
+    setDraftPlatform(null);
+    setDraftLanguage(null);
+    setDraftLength(null);
+    setDraftDevStatus(null);
+    setDraftTag(null);
+    setDraftProducer(null);
+    setDraftSort('rating');
+    setDraftSortExplicit(false);
+  };
 
   const resetAllFilters = () => {
     setPlatform(null);
@@ -298,25 +435,57 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     setLength(null);
     setDevStatus(null);
     setSelectedTag(null);
+    setSelectedProducer(null);
     setSort('rating');
+    setSortExplicit(false);
   };
 
   const applyPreset = (preset: (typeof DISCOVERY_PRESETS)[number]) => {
     setMode('vn');
     setQuery('');
+    setDebouncedQuery('');
     setPlatform(preset.apply.platform ?? null);
     setLanguage(preset.apply.language ?? null);
     setLength(preset.apply.length ?? null);
     setSelectedTag(preset.apply.tag ?? null);
+    setSelectedProducer(null);
     setDevStatus(null);
     setSort(preset.apply.sort ?? 'rating');
+    setSortExplicit(false);
   };
 
-  const loadMore = () => {
-    if (!loadingMore && !loading && hasMore) {
-      runSearch(page + 1);
+  const commitRecentSearch = useCallback(() => {
+    const clean = query.trim();
+    if (clean.length >= 2) {
+      addRecentSearch(clean);
     }
-  };
+  }, [query, addRecentSearch]);
+
+  const loadMore = useCallback(() => {
+    if (
+      !activeQuery.isFetchingNextPage &&
+      !activeQuery.isPending &&
+      activeQuery.hasNextPage &&
+      !activeQuery.isFetchNextPageError
+    ) {
+      activeQuery.fetchNextPage();
+    }
+  }, [activeQuery]);
+
+  const handleOpenVn = useCallback(
+    (vn: VN) => {
+      commitRecentSearch();
+      navigation.navigate('Details', { vn, vnId: vn.id });
+    },
+    [commitRecentSearch, navigation]
+  );
+
+  const renderVnItem = useCallback(
+    ({ item, index }: { item: VN; index: number }) => (
+      <VnCard vn={item} index={index} onPressVn={handleOpenVn} />
+    ),
+    [handleOpenVn]
+  );
 
   const renderDiscoveryEmptyState = () => (
     <ScrollView
@@ -455,6 +624,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               placeholderTextColor={colors.textMuted}
               value={query}
               onChangeText={setQuery}
+              onSubmitEditing={commitRecentSearch}
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="search"
@@ -464,6 +634,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 onPress={() => setQuery('')}
                 style={styles.clearBtn}
                 hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search query"
               >
                 <X color={colors.textMuted} size={16} />
               </TouchableOpacity>
@@ -476,8 +648,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 styles.filterTrigger,
                 activeFilterCount > 0 && styles.filterTriggerActive,
               ]}
-              onPress={() => setFilterModalVisible(true)}
+              onPress={openFilterModal}
               activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Open filter and sort options"
             >
               <SlidersHorizontal
                 color={activeFilterCount > 0 ? '#FFF' : colors.text}
@@ -506,6 +680,18 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               >
                 <TagIcon color={colors.primary} size={12} />
                 <Text style={styles.activeChipText}>{selectedTag.name}</Text>
+                <X color={colors.textMuted} size={12} />
+              </TouchableOpacity>
+            )}
+            {selectedProducer && (
+              <TouchableOpacity
+                style={[styles.activeChip, styles.activeChipTag]}
+                onPress={() => setSelectedProducer(null)}
+              >
+                <Building2 color={colors.secondary} size={12} />
+                <Text style={styles.activeChipText}>
+                  {selectedProducer.name}
+                </Text>
                 <X color={colors.textMuted} size={12} />
               </TouchableOpacity>
             )}
@@ -548,7 +734,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 onPress={() => setDevStatus(null)}
               >
                 <Text style={styles.activeChipText}>
-                  {devStatus === 0 ? 'Finished' : 'In Development'}
+                  {formatDevStatus(devStatus)?.label || 'Status'}
                 </Text>
                 <X color={colors.textMuted} size={12} />
               </TouchableOpacity>
@@ -573,7 +759,20 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         </ScrollView>
       ) : error ? (
         <View style={styles.centerContainer}>
-          <Text style={styles.errorText}>{error}</Text>
+          <AlertCircle color={colors.error} size={34} />
+          <Text style={styles.emptyTitle}>Search failed</Text>
+          <Text style={styles.errorText} selectable>
+            {error}
+          </Text>
+          <TouchableOpacity
+            style={styles.emptyResetBtn}
+            onPress={() => activeQuery.refetch()}
+            accessibilityRole="button"
+            accessibilityLabel="Retry search"
+          >
+            <RefreshCw color={colors.primary} size={14} />
+            <Text style={styles.emptyResetText}>Try Again</Text>
+          </TouchableOpacity>
         </View>
       ) : mode === 'vn' ? (
         vns.length === 0 ? (
@@ -599,26 +798,33 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             numColumns={2}
             contentContainerStyle={styles.listContainer}
             showsVerticalScrollIndicator={false}
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
             onEndReached={loadMore}
             onEndReachedThreshold={0.45}
+            initialNumToRender={8}
+            maxToRenderPerBatch={10}
+            windowSize={7}
             ListFooterComponent={
               loadingMore ? (
                 <View style={styles.footerLoader}>
                   <ActivityIndicator size="small" color={colors.primary} />
                 </View>
+              ) : loadMoreError ? (
+                <View style={styles.footerLoader}>
+                  <Text style={styles.errorText}>{loadMoreError}</Text>
+                  <TouchableOpacity
+                    style={styles.emptyResetBtn}
+                    onPress={() => activeQuery.fetchNextPage()}
+                  >
+                    <Text style={styles.emptyResetText}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
               ) : (
                 <View style={{ height: spacing.lg }} />
               )
             }
-            renderItem={({ item, index }) => (
-              <VnCard
-                vn={item}
-                index={index}
-                onPress={() =>
-                  navigation.navigate('Details', { vn: item, vnId: item.id })
-                }
-              />
-            )}
+            renderItem={renderVnItem}
           />
         )
       ) : characters.length === 0 ? (
@@ -635,31 +841,50 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.charListContainer}
           showsVerticalScrollIndicator={false}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
           onEndReached={loadMore}
           onEndReachedThreshold={0.45}
+          initialNumToRender={10}
+          maxToRenderPerBatch={12}
+          windowSize={7}
           ListFooterComponent={
             loadingMore ? (
               <View style={styles.footerLoader}>
                 <ActivityIndicator size="small" color={colors.primary} />
+              </View>
+            ) : loadMoreError ? (
+              <View style={styles.footerLoader}>
+                <Text style={styles.errorText}>{loadMoreError}</Text>
+                <TouchableOpacity
+                  style={styles.emptyResetBtn}
+                  onPress={() => activeQuery.fetchNextPage()}
+                >
+                  <Text style={styles.emptyResetText}>Retry</Text>
+                </TouchableOpacity>
               </View>
             ) : (
               <View style={{ height: spacing.lg }} />
             )
           }
           renderItem={({ item }) => {
-            const firstVn = item.vns?.[0];
+            // Respect user's spoiler threshold when previewing character VN appearances
+            const firstVn = (item.vns || []).find(
+              (v) => v.spoiler <= defaultSpoilerLevel
+            );
             const roleInfo = firstVn
               ? formatCharacterRole(firstVn.role)
               : null;
             return (
               <ScaleButton
                 style={styles.charRowCard}
-                onPress={() =>
+                onPress={() => {
+                  commitRecentSearch();
                   navigation.navigate('CharacterDetails', {
                     character: item,
                     characterId: item.id,
-                  })
-                }
+                  });
+                }}
               >
                 <SafeImage
                   uri={item.image?.url}
@@ -698,14 +923,21 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         />
       )}
 
-      {/* Filter Modal */}
+      {/* Filter Modal (staged draft state — applies on confirm) */}
       <Modal
         visible={filterModalVisible}
         animationType="slide"
         transparent
         onRequestClose={() => setFilterModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setFilterModalVisible(false)}
+          />
           <View
             style={[
               styles.modalSheet,
@@ -715,14 +947,16 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Filter & Sort</Text>
               <View style={styles.modalHeaderActions}>
-                {activeFilterCount > 0 && (
-                  <TouchableOpacity onPress={resetAllFilters}>
+                {draftFilterCount > 0 && (
+                  <TouchableOpacity onPress={resetDraftFilters}>
                     <Text style={styles.modalReset}>Reset</Text>
                   </TouchableOpacity>
                 )}
                 <TouchableOpacity
                   style={styles.modalClose}
                   onPress={() => setFilterModalVisible(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close filter options"
                 >
                   <X color={colors.text} size={20} />
                 </TouchableOpacity>
@@ -731,18 +965,22 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
             <ScrollView
               showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.modalScroll}
             >
               {/* Sort */}
               <Text style={styles.filterGroupLabel}>Sort By</Text>
               <View style={styles.chipWrap}>
                 {SORT_OPTIONS.map((opt) => {
-                  const active = sort === opt.id;
+                  const active = draftSort === opt.id;
                   return (
                     <TouchableOpacity
                       key={opt.id}
                       style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setSort(opt.id)}
+                      onPress={() => {
+                        setDraftSort(opt.id);
+                        setDraftSortExplicit(true);
+                      }}
                     >
                       <Text
                         style={[
@@ -757,17 +995,33 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 })}
               </View>
 
+              {/* Developer / Producer (when filtered via Details) */}
+              {draftProducer && (
+                <>
+                  <Text style={styles.filterGroupLabel}>Developer</Text>
+                  <View style={styles.selectedTagRow}>
+                    <View style={styles.selectedTagPill}>
+                      <Building2 color={colors.secondary} size={13} />
+                      <Text style={styles.selectedTagText}>
+                        {draftProducer.name}
+                      </Text>
+                    </View>
+                    <TouchableOpacity onPress={() => setDraftProducer(null)}>
+                      <Text style={styles.removeTagLink}>Remove</Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              )}
+
               {/* Tag Picker */}
               <Text style={styles.filterGroupLabel}>Tag</Text>
-              {selectedTag ? (
+              {draftTag ? (
                 <View style={styles.selectedTagRow}>
                   <View style={styles.selectedTagPill}>
                     <TagIcon color={colors.primary} size={13} />
-                    <Text style={styles.selectedTagText}>
-                      {selectedTag.name}
-                    </Text>
+                    <Text style={styles.selectedTagText}>{draftTag.name}</Text>
                   </View>
-                  <TouchableOpacity onPress={() => setSelectedTag(null)}>
+                  <TouchableOpacity onPress={() => setDraftTag(null)}>
                     <Text style={styles.removeTagLink}>Remove</Text>
                   </TouchableOpacity>
                 </View>
@@ -794,7 +1048,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                           key={tag.id}
                           style={styles.tagSuggestionItem}
                           onPress={() => {
-                            setSelectedTag({ id: tag.id, name: tag.name });
+                            setDraftTag({ id: tag.id, name: tag.name });
                             setTagQuery('');
                             setTagResults([]);
                           }}
@@ -818,12 +1072,12 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               <Text style={styles.filterGroupLabel}>Playtime Length</Text>
               <View style={styles.chipWrap}>
                 {FILTER_LENGTHS.map((len) => {
-                  const active = length === len.id;
+                  const active = draftLength === len.id;
                   return (
                     <TouchableOpacity
                       key={len.id}
                       style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setLength(active ? null : len.id)}
+                      onPress={() => setDraftLength(active ? null : len.id)}
                     >
                       <Text
                         style={[
@@ -841,13 +1095,24 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               {/* Language */}
               <Text style={styles.filterGroupLabel}>Language</Text>
               <View style={styles.chipWrap}>
+                {draftLanguage &&
+                  !FILTER_LANGUAGES.some((l) => l.id === draftLanguage) && (
+                    <TouchableOpacity
+                      style={[styles.chip, styles.chipActive]}
+                      onPress={() => setDraftLanguage(null)}
+                    >
+                      <Text style={[styles.chipText, styles.chipTextActive]}>
+                        {formatLanguage(draftLanguage)}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 {FILTER_LANGUAGES.map((lang) => {
-                  const active = language === lang.id;
+                  const active = draftLanguage === lang.id;
                   return (
                     <TouchableOpacity
                       key={lang.id}
                       style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setLanguage(active ? null : lang.id)}
+                      onPress={() => setDraftLanguage(active ? null : lang.id)}
                     >
                       <Text
                         style={[
@@ -865,13 +1130,24 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               {/* Platform */}
               <Text style={styles.filterGroupLabel}>Platform</Text>
               <View style={styles.chipWrap}>
+                {draftPlatform &&
+                  !FILTER_PLATFORMS.some((p) => p.id === draftPlatform) && (
+                    <TouchableOpacity
+                      style={[styles.chip, styles.chipActive]}
+                      onPress={() => setDraftPlatform(null)}
+                    >
+                      <Text style={[styles.chipText, styles.chipTextActive]}>
+                        {formatPlatform(draftPlatform)}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 {FILTER_PLATFORMS.map((plat) => {
-                  const active = platform === plat.id;
+                  const active = draftPlatform === plat.id;
                   return (
                     <TouchableOpacity
                       key={plat.id}
                       style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setPlatform(active ? null : plat.id)}
+                      onPress={() => setDraftPlatform(active ? null : plat.id)}
                     >
                       <Text
                         style={[
@@ -892,13 +1168,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 {[
                   { id: 0, label: 'Finished' },
                   { id: 1, label: 'In Development' },
+                  { id: 2, label: 'Cancelled' },
                 ].map((st) => {
-                  const active = devStatus === st.id;
+                  const active = draftDevStatus === st.id;
                   return (
                     <TouchableOpacity
                       key={st.id}
                       style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setDevStatus(active ? null : st.id)}
+                      onPress={() => setDraftDevStatus(active ? null : st.id)}
                     >
                       <Text
                         style={[
@@ -916,13 +1193,13 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
             <TouchableOpacity
               style={styles.applyBtn}
-              onPress={() => setFilterModalVisible(false)}
+              onPress={applyDraftFilters}
               activeOpacity={0.85}
             >
               <Text style={styles.applyBtnText}>Apply Filters</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -1246,6 +1523,10 @@ const styles = StyleSheet.create({
   },
   emptyResetBtn: {
     marginTop: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs + 2,
     backgroundColor: colors.surfaceElevated,
     borderWidth: 1,
     borderColor: colors.borderStrong,

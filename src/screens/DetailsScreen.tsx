@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,11 +10,14 @@ import {
   Share,
   TextInput,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertCircle,
   ArrowLeft,
   Calendar,
   Clock,
@@ -22,6 +25,7 @@ import {
   Globe,
   Mic,
   Quote as QuoteIcon,
+  RefreshCw,
   Share2,
   Star,
   Trash2,
@@ -36,11 +40,9 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   Character,
   ExtLink,
-  Quote,
   Release,
   VNDetail,
   deleteUserListEntry,
-  fetchAuthInfo,
   fetchUserListEntry,
   fetchVNCharacters,
   fetchVNDetails,
@@ -48,6 +50,7 @@ import {
   fetchVNReleases,
   updateUserList,
 } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { RootStackParamList } from '../navigation/types';
 import { FadeInView } from '../components/animations/FadeInView';
 import { ScaleButton } from '../components/animations/ScaleButton';
@@ -56,6 +59,13 @@ import { VndbText } from '../components/VndbText';
 import { LightboxModal } from '../components/LightboxModal';
 import { SkeletonBox } from '../components/SkeletonLoader';
 import { SpoilerLevel, usePreferences } from '../context/PreferencesContext';
+import { useAuth } from '../context/AuthContext';
+import { useBookmarks } from '../context/BookmarksContext';
+import {
+  hapticSelection,
+  hapticSuccess,
+  hapticWarning,
+} from '../utils/haptics';
 import {
   formatCharacterRole,
   formatCompactNumber,
@@ -99,39 +109,44 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   navigation,
 }) => {
   const insets = useSafeAreaInsets();
+  const qc = useQueryClient();
   const { defaultSpoilerLevel, blurNsfw } = usePreferences();
+  const {
+    token: authToken,
+    authInfo,
+    labels: accountLabels,
+    canWriteList,
+    bumpListRevision,
+    refreshLabels,
+  } = useAuth();
+  const { isBookmarked, toggleBookmark } = useBookmarks();
 
   const initialVn = route.params.vn;
   const vnId = route.params.vnId || initialVn?.id || '';
+  const bookmarked = vnId ? isBookmarked(vnId) : false;
 
-  const [detail, setDetail] = useState<VNDetail | null>(
-    initialVn ? { ...initialVn } : null
+  const customLabels = useMemo(
+    () => accountLabels.filter((l) => l.id > 7),
+    [accountLabels]
   );
-  const [loadingDetail, setLoadingDetail] = useState(true);
+
   const [activeTab, setActiveTab] = useState<DetailTab>('Overview');
 
-  const [characters, setCharacters] = useState<Character[]>([]);
-  const [loadingChars, setLoadingChars] = useState(true);
-  const [charPage, setCharPage] = useState(1);
-  const [hasMoreChars, setHasMoreChars] = useState(false);
-  const [loadingMoreChars, setLoadingMoreChars] = useState(false);
   const [charRoleFilter, setCharRoleFilter] = useState<string>('all');
   const [charSpoilerLevel, setCharSpoilerLevel] =
     useState<SpoilerLevel>(defaultSpoilerLevel);
 
-  const [releases, setReleases] = useState<Release[]>([]);
-  const [loadingReleases, setLoadingReleases] = useState(true);
   const [releaseFilter, setReleaseFilter] = useState<
     'all' | 'official' | 'en' | 'patch'
   >('all');
-
-  const [quotes, setQuotes] = useState<Quote[]>([]);
 
   const [tagSpoilerLevel, setTagSpoilerLevel] =
     useState<SpoilerLevel>(defaultSpoilerLevel);
   const [tagCategory, setTagCategory] = useState<'all' | 'cont' | 'tech' | 'ero'>(
     'all'
   );
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [showAllVa, setShowAllVa] = useState(false);
 
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const [aliasesExpanded, setAliasesExpanded] = useState(false);
@@ -141,8 +156,6 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const [lightboxIndex, setLightboxIndex] = useState(0);
 
   // User list management
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [canWriteList, setCanWriteList] = useState(false);
   const [inUserList, setInUserList] = useState(false);
   const [userVote, setUserVote] = useState<number | null>(null);
   const [userLabels, setUserLabels] = useState<number[]>([]);
@@ -150,109 +163,245 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const [savedNotes, setSavedNotes] = useState('');
   const [isUpdatingList, setIsUpdatingList] = useState(false);
   const [listFeedback, setListFeedback] = useState<string | null>(null);
+  const [bookmarkToast, setBookmarkToast] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bookmarkToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   useEffect(() => {
-    if (!vnId) return;
-
-    let mounted = true;
-    setLoadingDetail(true);
-    setLoadingChars(true);
-    setLoadingReleases(true);
-
-    // 1. Full VN details
-    fetchVNDetails(vnId)
-      .then((res) => {
-        if (mounted && res) setDetail(res);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (mounted) setLoadingDetail(false);
-      });
-
-    // 2. Characters
-    fetchVNCharacters(vnId, 1)
-      .then((data) => {
-        if (!mounted) return;
-        setCharacters(data.results);
-        setHasMoreChars(Boolean(data.more));
-        setCharPage(1);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (mounted) setLoadingChars(false);
-      });
-
-    // 3. Releases
-    fetchVNReleases(vnId, 1)
-      .then((data) => {
-        if (mounted) setReleases(data.results);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (mounted) setLoadingReleases(false);
-      });
-
-    // 4. Community Quotes
-    fetchVNQuotes(vnId)
-      .then((data) => {
-        if (mounted) setQuotes(data.results);
-      })
-      .catch(() => {});
-
-    // 5. User list state if logged in
-    AsyncStorage.getItem('@vndb_auth_token')
-      .then((token) => {
-        if (!token || !mounted) return;
-        setAuthToken(token);
-        return fetchAuthInfo(token).then((info) => {
-          if (!mounted) return;
-          setCanWriteList(info.permissions?.includes('listwrite') ?? true);
-          return fetchUserListEntry(token, info.id, vnId).then((listData) => {
-            if (!mounted) return;
-            if (listData.results && listData.results.length > 0) {
-              const entry = listData.results[0];
-              setInUserList(true);
-              setUserVote(entry.vote ?? null);
-              setUserLabels(entry.labels ? entry.labels.map((l) => l.id) : []);
-              setUserNotes(entry.notes || '');
-              setSavedNotes(entry.notes || '');
-            }
-          });
-        });
-      })
-      .catch(() => {});
-
     return () => {
-      mounted = false;
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (bookmarkToastTimerRef.current) {
+        clearTimeout(bookmarkToastTimerRef.current);
+      }
     };
-  }, [vnId]);
-
-  const showTempFeedback = useCallback((msg: string) => {
-    setListFeedback(msg);
-    setTimeout(() => setListFeedback(null), 2200);
   }, []);
 
-  const handleLoadMoreChars = async () => {
-    if (loadingMoreChars || !hasMoreChars || !vnId) return;
-    try {
-      setLoadingMoreChars(true);
-      const nextPage = charPage + 1;
-      const data = await fetchVNCharacters(vnId, nextPage);
-      setCharacters((prev) => {
-        const seen = new Set(prev.map((c) => c.id));
-        return [...prev, ...data.results.filter((c) => !seen.has(c.id))];
+  // Reset UI-only state when vnId changes
+  useEffect(() => {
+    setActiveTab('Overview');
+    setSynopsisExpanded(false);
+    setAliasesExpanded(false);
+    setShowAllTags(false);
+    setShowAllVa(false);
+    setInUserList(false);
+    setUserVote(null);
+    setUserLabels([]);
+    setUserNotes('');
+    setSavedNotes('');
+  }, [vnId]);
+
+  // 1. Core VN detail query (cached per vnId)
+  const detailQuery = useQuery({
+    queryKey: queryKeys.vnDetail(vnId),
+    enabled: Boolean(vnId),
+    queryFn: ({ signal }) => fetchVNDetails(vnId, signal),
+  });
+
+  // 2. Community quotes (lightweight, cached)
+  const quotesQuery = useQuery({
+    queryKey: queryKeys.vnQuotes(vnId),
+    enabled: Boolean(vnId),
+    queryFn: ({ signal }) => fetchVNQuotes(vnId, signal),
+  });
+
+  // 3. Characters — lazy-loaded when user visits Cast tab (cuts initial mount calls!)
+  const charsQuery = useInfiniteQuery({
+    queryKey: queryKeys.vnCharacters(vnId),
+    enabled: Boolean(vnId) && activeTab === 'Characters',
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchVNCharacters(vnId, pageParam, signal),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
+
+  // 4. Releases — lazy-loaded with full pagination when user visits Releases tab
+  const releasesQuery = useInfiniteQuery({
+    queryKey: queryKeys.vnReleases(vnId),
+    enabled: Boolean(vnId) && activeTab === 'Releases',
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchVNReleases(vnId, pageParam, signal),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
+
+  // 5. User list entry for this VN (reactive to AuthContext)
+  const userEntryQuery = useQuery({
+    queryKey: queryKeys.userListEntry(authInfo?.id || '', vnId),
+    enabled: Boolean(vnId && authToken && authInfo?.id),
+    queryFn: ({ signal }) =>
+      fetchUserListEntry(authToken!, authInfo!.id, vnId, signal),
+  });
+
+  useEffect(() => {
+    if (!authToken || !authInfo?.id) {
+      setInUserList(false);
+      setUserVote(null);
+      setUserLabels([]);
+      setUserNotes('');
+      setSavedNotes('');
+      return;
+    }
+    if (!userEntryQuery.data) return;
+
+    const entry = userEntryQuery.data.results?.[0];
+    if (entry) {
+      setInUserList(true);
+      setUserVote(entry.vote ?? null);
+      setUserLabels(entry.labels ? entry.labels.map((l) => l.id) : []);
+      setUserNotes(entry.notes || '');
+      setSavedNotes(entry.notes || '');
+    } else {
+      setInUserList(false);
+      setUserVote(null);
+      setUserLabels([]);
+      setUserNotes('');
+      setSavedNotes('');
+    }
+  }, [authToken, authInfo?.id, userEntryQuery.data]);
+
+  const detail: VNDetail | null = detailQuery.data ?? (initialVn ? { ...initialVn } : null);
+  const loadingDetail = detailQuery.isPending;
+  const detailError = detailQuery.isError
+    ? detailQuery.error instanceof Error
+      ? detailQuery.error.message
+      : 'Failed to load visual novel details'
+    : null;
+
+  const quotes = quotesQuery.data?.results ?? [];
+
+  const characters = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Character[] = [];
+    for (const page of charsQuery.data?.pages ?? []) {
+      for (const c of page.results) {
+        if (!seen.has(c.id)) {
+          seen.add(c.id);
+          list.push(c);
+        }
+      }
+    }
+    return list;
+  }, [charsQuery.data]);
+
+  const releases = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Release[] = [];
+    for (const page of releasesQuery.data?.pages ?? []) {
+      for (const r of page.results) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          list.push(r);
+        }
+      }
+    }
+    return list;
+  }, [releasesQuery.data]);
+
+  const loadingChars = charsQuery.isPending && characters.length === 0;
+  const hasMoreChars = Boolean(charsQuery.hasNextPage);
+  const loadingMoreChars = charsQuery.isFetchingNextPage;
+  const charsError = charsQuery.isError && characters.length === 0
+    ? charsQuery.error instanceof Error
+      ? charsQuery.error.message
+      : 'Failed to load characters'
+    : null;
+
+  const loadingReleases = releasesQuery.isPending && releases.length === 0;
+  const hasMoreReleases = Boolean(releasesQuery.hasNextPage);
+  const loadingMoreReleases = releasesQuery.isFetchingNextPage;
+  const releasesError = releasesQuery.isError && releases.length === 0
+    ? releasesQuery.error instanceof Error
+      ? releasesQuery.error.message
+      : 'Failed to load releases'
+    : null;
+
+  const showTempFeedback = useCallback((msg: string) => {
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    setListFeedback(msg);
+    feedbackTimerRef.current = setTimeout(() => {
+      setListFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const showBookmarkToast = useCallback((msg: string) => {
+    if (bookmarkToastTimerRef.current) {
+      clearTimeout(bookmarkToastTimerRef.current);
+    }
+    setBookmarkToast(msg);
+    bookmarkToastTimerRef.current = setTimeout(() => {
+      setBookmarkToast(null);
+      bookmarkToastTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const handleToggleBookmark = useCallback(() => {
+    if (!detail) return;
+    const added = toggleBookmark(detail);
+    if (added) {
+      hapticSuccess();
+      showBookmarkToast('Saved to offline bookmarks');
+    } else {
+      hapticSelection();
+      showBookmarkToast('Removed from bookmarks');
+    }
+  }, [detail, toggleBookmark, showBookmarkToast]);
+
+  const handleOpenDeveloper = useCallback(
+    (dev: { id: string; name: string }) => {
+      hapticSelection();
+      navigation.navigate('Main', {
+        screen: 'SearchTab',
+        params: {
+          initialProducerId: dev.id,
+          initialProducerName: dev.name,
+        },
       });
-      setHasMoreChars(Boolean(data.more));
-      setCharPage(nextPage);
-    } catch {
-      // Ignore pagination failure
-    } finally {
-      setLoadingMoreChars(false);
+    },
+    [navigation]
+  );
+
+  const handleOpenLanguage = useCallback(
+    (lang: string) => {
+      hapticSelection();
+      navigation.navigate('Main', {
+        screen: 'SearchTab',
+        params: { initialLanguage: lang },
+      });
+    },
+    [navigation]
+  );
+
+  const handleVndbLink = useCallback(
+    (target: { type: 'vn' | 'character'; id: string }) => {
+      if (target.type === 'vn') {
+        if (target.id !== vnId) navigation.push('Details', { vnId: target.id });
+      } else {
+        navigation.push('CharacterDetails', { characterId: target.id });
+      }
+    },
+    [navigation, vnId]
+  );
+
+  const handleLoadMoreChars = () => {
+    if (!loadingMoreChars && hasMoreChars) {
+      charsQuery.fetchNextPage();
+    }
+  };
+
+  const handleLoadMoreReleases = () => {
+    if (!loadingMoreReleases && hasMoreReleases) {
+      releasesQuery.fetchNextPage();
     }
   };
 
   const handleShare = () => {
     if (!vnId) return;
+    hapticSelection();
     const url = `https://vndb.org/${vnId}`;
     Share.share({
       title: detail?.title || vnId,
@@ -266,11 +415,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     Linking.openURL(`https://vndb.org/${vnId}`).catch(() => {});
   };
 
+  const invalidateUserListCaches = useCallback(() => {
+    qc.invalidateQueries({ queryKey: ['userList'] });
+    if (authInfo?.id) {
+      qc.invalidateQueries({
+        queryKey: queryKeys.userListEntry(authInfo.id, vnId),
+      });
+    }
+  }, [qc, authInfo?.id, vnId]);
+
   const handleUpdateList = async (
     vote?: number | null,
     labelToggle?: number
   ) => {
     if (!authToken || !vnId) return;
+    // Avoid creating a blank VNDB entry when clearing a vote that is already null on an unlisted VN
+    if (vote === null && !labelToggle && !inUserList && userVote === null) {
+      return;
+    }
+
     setIsUpdatingList(true);
 
     let newLabels = [...userLabels];
@@ -307,12 +470,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       setInUserList(true);
       setUserVote(targetVote);
       setUserLabels(newLabels);
+      bumpListRevision();
+      refreshLabels();
+      invalidateUserListCaches();
+      hapticSuccess();
       showTempFeedback('List updated');
     } catch {
+      hapticWarning();
       showTempFeedback('Update failed — check listwrite permission');
     } finally {
       setIsUpdatingList(false);
     }
+  };
+
+  const handleAdjustScore = (delta: number) => {
+    if (userVote === null || isUpdatingList || !canWriteList) return;
+    const next = Math.max(10, Math.min(100, userVote + delta));
+    if (next === userVote) return;
+    hapticSelection();
+    handleUpdateList(next, undefined);
   };
 
   const handleSaveNotes = async () => {
@@ -323,9 +499,36 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       await updateUserList(authToken, vnId, { notes: cleaned || null });
       setInUserList(true);
       setSavedNotes(cleaned);
+      bumpListRevision();
+      invalidateUserListCaches();
+      hapticSuccess();
       showTempFeedback('Notes saved');
     } catch {
+      hapticWarning();
       showTempFeedback('Failed to save notes');
+    } finally {
+      setIsUpdatingList(false);
+    }
+  };
+
+  const performDeleteFromList = async () => {
+    if (!authToken || !vnId) return;
+    setIsUpdatingList(true);
+    try {
+      await deleteUserListEntry(authToken, vnId);
+      setInUserList(false);
+      setUserVote(null);
+      setUserLabels([]);
+      setUserNotes('');
+      setSavedNotes('');
+      bumpListRevision();
+      refreshLabels();
+      invalidateUserListCaches();
+      hapticWarning();
+      showTempFeedback('Removed from list');
+    } catch {
+      hapticWarning();
+      showTempFeedback('Failed to remove entry');
     } finally {
       setIsUpdatingList(false);
     }
@@ -333,33 +536,26 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
   const handleDeleteFromList = () => {
     if (!authToken || !vnId) return;
-    Alert.alert(
-      'Remove from List',
-      `Remove "${detail?.title || 'this VN'}" from your VNDB list?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            setIsUpdatingList(true);
-            try {
-              await deleteUserListEntry(authToken, vnId);
-              setInUserList(false);
-              setUserVote(null);
-              setUserLabels([]);
-              setUserNotes('');
-              setSavedNotes('');
-              showTempFeedback('Removed from list');
-            } catch {
-              showTempFeedback('Failed to remove entry');
-            } finally {
-              setIsUpdatingList(false);
-            }
-          },
-        },
-      ]
-    );
+    const message = `Remove "${detail?.title || 'this VN'}" from your VNDB list?`;
+    if (Platform.OS === 'web') {
+      const confirmed =
+        typeof globalThis.confirm === 'function'
+          ? globalThis.confirm(message)
+          : true;
+      if (confirmed) {
+        performDeleteFromList();
+      }
+      return;
+    }
+
+    Alert.alert('Remove from List', message, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: performDeleteFromList,
+      },
+    ]);
   };
 
   // Map Character ID -> Voice Actor(s) from VN's `va` field
@@ -475,7 +671,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       label: 'Staff',
       count:
         (detail?.staff?.length || 0) + (detail?.va?.length || 0) > 0
-          ? (detail?.staff?.length || 0)
+          ? detail?.staff?.length || detail?.va?.length
           : undefined,
     },
     {
@@ -501,6 +697,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.cardTitleRow}>
               <Bookmark color={colors.primary} size={17} />
               <Text style={styles.cardTitle}>My List</Text>
+              {authInfo && !canWriteList && (
+                <Text style={styles.readOnlyBadge}>Read-only</Text>
+              )}
             </View>
             <View style={styles.cardHeaderRight}>
               {listFeedback ? (
@@ -512,6 +711,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   disabled={isUpdatingList}
                   style={styles.deleteIconBtn}
                   hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove visual novel from list"
                 >
                   <Trash2 color={colors.error} size={16} />
                 </TouchableOpacity>
@@ -539,6 +740,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   ]}
                   onPress={() => handleUpdateList(undefined, st.id)}
                   disabled={isUpdatingList || !canWriteList}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`Status ${st.label}`}
                 >
                   <Text
                     style={[
@@ -553,7 +757,62 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             })}
           </ScrollView>
 
-          <Text style={styles.controlLabel}>Your Score</Text>
+          {customLabels.length > 0 && (
+            <>
+              <Text style={styles.controlLabel}>Custom Labels</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.pillRow}
+              >
+                {customLabels.map((lbl) => {
+                  const active = userLabels.includes(lbl.id);
+                  return (
+                    <TouchableOpacity
+                      key={lbl.id}
+                      style={[
+                        styles.statusPill,
+                        active && {
+                          backgroundColor: colors.primary,
+                          borderColor: colors.primary,
+                        },
+                      ]}
+                      onPress={() => handleUpdateList(undefined, lbl.id)}
+                      disabled={isUpdatingList || !canWriteList}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`Custom label ${lbl.label}`}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          active && styles.statusPillTextActive,
+                        ]}
+                      >
+                        {lbl.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </>
+          )}
+
+          <View style={styles.scoreHeaderRow}>
+            <Text
+              style={[styles.controlLabel, { marginTop: 0, marginBottom: 0 }]}
+            >
+              Your Score
+            </Text>
+            {userVote !== null && (
+              <View style={styles.exactScoreBadge}>
+                <Star color={colors.secondary} fill={colors.secondary} size={11} />
+                <Text style={styles.exactScoreText}>
+                  {(userVote / 10).toFixed(1)} / 10
+                </Text>
+              </View>
+            )}
+          </View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -566,6 +825,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               ]}
               onPress={() => handleUpdateList(null, undefined)}
               disabled={isUpdatingList || !canWriteList}
+              accessibilityRole="button"
+              accessibilityState={{ selected: userVote === null }}
+              accessibilityLabel="Clear score"
             >
               <Text
                 style={[
@@ -578,19 +840,30 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             </TouchableOpacity>
             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((score) => {
               const apiVote = score * 10;
-              const active =
-                userVote !== null && Math.round(userVote / 10) === score;
+              const isExact = userVote === apiVote;
+              const isBucket =
+                userVote !== null &&
+                !isExact &&
+                Math.floor(userVote / 10) === score;
               return (
                 <TouchableOpacity
                   key={score}
-                  style={[styles.scorePill, active && styles.scorePillActive]}
+                  style={[
+                    styles.scorePill,
+                    isExact && styles.scorePillActive,
+                    isBucket && styles.scorePillPartial,
+                  ]}
                   onPress={() => handleUpdateList(apiVote, undefined)}
                   disabled={isUpdatingList || !canWriteList}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isExact }}
+                  accessibilityLabel={`Rate ${score} out of 10`}
                 >
                   <Text
                     style={[
                       styles.scorePillText,
-                      active && styles.scorePillTextActive,
+                      isExact && styles.scorePillTextActive,
+                      isBucket && styles.scorePillTextPartial,
                     ]}
                   >
                     {score}
@@ -599,6 +872,49 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               );
             })}
           </ScrollView>
+
+          {canWriteList && userVote !== null && (
+            <View style={styles.fineTuneRow}>
+              <Text style={styles.fineTuneLabel}>Fine-tune</Text>
+              <View style={styles.fineTuneControls}>
+                {(
+                  [
+                    { delta: -5, label: '−0.5', a11y: 'Decrease score by 0.5' },
+                    { delta: -1, label: '−0.1', a11y: 'Decrease score by 0.1' },
+                    { delta: 1, label: '+0.1', a11y: 'Increase score by 0.1' },
+                    { delta: 5, label: '+0.5', a11y: 'Increase score by 0.5' },
+                  ] as const
+                ).map((step) => {
+                  const disabled =
+                    isUpdatingList ||
+                    (step.delta < 0 && userVote <= 10) ||
+                    (step.delta > 0 && userVote >= 100);
+                  return (
+                    <TouchableOpacity
+                      key={step.label}
+                      style={[
+                        styles.fineTuneBtn,
+                        disabled && styles.fineTuneBtnDisabled,
+                      ]}
+                      onPress={() => handleAdjustScore(step.delta)}
+                      disabled={disabled}
+                      accessibilityRole="button"
+                      accessibilityLabel={step.a11y}
+                    >
+                      <Text
+                        style={[
+                          styles.fineTuneBtnText,
+                          disabled && styles.fineTuneBtnTextDisabled,
+                        ]}
+                      >
+                        {step.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
 
           {/* Personal Notes */}
           <Text style={styles.controlLabel}>Personal Notes</Text>
@@ -617,6 +933,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 style={styles.saveNotesBtn}
                 onPress={handleSaveNotes}
                 disabled={isUpdatingList}
+                accessibilityRole="button"
+                accessibilityLabel="Save personal notes"
               >
                 <Check color="#FFF" size={16} />
               </TouchableOpacity>
@@ -630,6 +948,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           onPress={() =>
             navigation.navigate('Main', { screen: 'ProfileTab' })
           }
+          accessibilityRole="button"
+          accessibilityLabel="Connect your VNDB token in Profile"
         >
           <Bookmark color={colors.primary} size={18} />
           <View style={{ flex: 1 }}>
@@ -651,6 +971,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           <VndbText
             text={detail?.description}
             numberOfLines={synopsisExpanded ? undefined : 7}
+            onNavigateVndbLink={handleVndbLink}
           />
           {detail?.description && detail.description.length > 300 && (
             <TouchableOpacity
@@ -682,9 +1003,11 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 key={shot.id || idx}
                 style={styles.screenshotCard}
                 onPress={() => {
+                  hapticSelection();
                   setLightboxIndex(idx);
                   setLightboxVisible(true);
                 }}
+                accessibilityLabel={`Open screenshot ${idx + 1} of ${screenshots.length}`}
               >
                 <SafeImage
                   uri={shot.thumbnail || shot.url}
@@ -708,10 +1031,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               <Text style={styles.infoLabel}>Developer</Text>
               <View style={styles.infoValueCol}>
                 {detail.developers.map((dev) => (
-                  <Text key={dev.id} style={styles.infoValue}>
-                    {dev.name}
-                    {dev.type ? ` (${formatProducerType(dev.type)})` : ''}
-                  </Text>
+                  <TouchableOpacity
+                    key={dev.id}
+                    onPress={() => handleOpenDeveloper(dev)}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Browse visual novels by ${dev.name}`}
+                  >
+                    <Text style={styles.infoValueLink}>
+                      {dev.name}
+                      {dev.type ? ` (${formatProducerType(dev.type)})` : ''}
+                    </Text>
+                  </TouchableOpacity>
                 ))}
               </View>
             </View>
@@ -719,15 +1050,24 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>VNDB ID</Text>
-            <Text style={styles.infoValueMono}>{vnId}</Text>
+            <Text style={styles.infoValueMono} selectable>
+              {vnId}
+            </Text>
           </View>
 
           {detail?.olang && (
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Original Language</Text>
-              <Text style={styles.infoValue}>
-                {formatLanguage(detail.olang)}
-              </Text>
+              <TouchableOpacity
+                onPress={() => handleOpenLanguage(detail.olang!)}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={`Browse visual novels in ${formatLanguage(detail.olang)}`}
+              >
+                <Text style={styles.infoValueLink}>
+                  {formatLanguage(detail.olang)}
+                </Text>
+              </TouchableOpacity>
             </View>
           )}
 
@@ -807,12 +1147,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   <TouchableOpacity
                     key={plat}
                     style={styles.platformBadge}
-                    onPress={() =>
+                    onPress={() => {
+                      hapticSelection();
                       navigation.navigate('Main', {
                         screen: 'SearchTab',
                         params: { initialPlatform: plat },
-                      })
-                    }
+                      });
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Browse visual novels on ${formatPlatform(plat)}`}
                   >
                     <Text style={styles.platformBadgeText}>
                       {formatPlatform(plat)}
@@ -834,11 +1177,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               </View>
               <View style={styles.badgeWrap}>
                 {detail.languages.map((lang) => (
-                  <View key={lang} style={styles.langBadge}>
+                  <TouchableOpacity
+                    key={lang}
+                    style={styles.langBadge}
+                    onPress={() => handleOpenLanguage(lang)}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Browse visual novels in ${formatLanguage(lang)}`}
+                  >
                     <Text style={styles.langBadgeText}>
                       {formatLanguage(lang)}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
                 ))}
               </View>
             </View>
@@ -856,7 +1206,27 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               <View style={{ flex: 1 }}>
                 <Text style={styles.quoteBody}>“{q.quote}”</Text>
                 {q.character?.name ? (
-                  <Text style={styles.quoteAuthor}>— {q.character.name}</Text>
+                  q.character.id ? (
+                    <TouchableOpacity
+                      onPress={() => {
+                        hapticSelection();
+                        navigation.push('CharacterDetails', {
+                          characterId: q.character!.id,
+                        });
+                      }}
+                      activeOpacity={0.75}
+                      style={styles.quoteAuthorBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open character ${q.character.name}`}
+                    >
+                      <Text style={styles.quoteAuthorLink}>
+                        — {q.character.name}
+                      </Text>
+                      <ChevronRight color={colors.accent} size={13} />
+                    </TouchableOpacity>
+                  ) : (
+                    <Text style={styles.quoteAuthor}>— {q.character.name}</Text>
+                  )
                 ) : null}
               </View>
             </View>
@@ -959,19 +1329,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           color={colors.primary}
           style={{ marginTop: spacing.lg }}
         />
+      ) : charsError ? (
+        <View style={styles.errorCard}>
+          <Text style={styles.errorText}>{charsError}</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => charsQuery.refetch()}
+          >
+            <RefreshCw color={colors.text} size={14} />
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
       ) : processedCharacters.length === 0 ? (
         <Text style={styles.emptyText}>No characters match these filters.</Text>
       ) : (
         <View style={styles.charGrid}>
-          {processedCharacters.map(({ char, roleMeta, spoiler }, index) => {
+          {processedCharacters.map(({ char, roleMeta, spoiler }) => {
             const vas = vaByCharId[char.id] || [];
             return (
-              <FadeInView
-                key={char.id}
-                delay={Math.min((index % 12) * 25, 250)}
-                slideUpOffset={8}
-                style={styles.charCardWrap}
-              >
+              <View key={char.id} style={styles.charCardWrap}>
                 <ScaleButton
                   style={styles.charCard}
                   onPress={() =>
@@ -1018,7 +1394,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                     ) : null}
                   </View>
                 </ScaleButton>
-              </FadeInView>
+              </View>
             );
           })}
         </View>
@@ -1049,7 +1425,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       >
         {(
           [
-            { id: 'all', label: `All (${releases.length})` },
+            { id: 'all', label: `All (${releases.length}${hasMoreReleases ? '+' : ''})` },
             { id: 'official', label: 'Official' },
             { id: 'en', label: 'English' },
             { id: 'patch', label: 'Patches' },
@@ -1081,6 +1457,17 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           color={colors.primary}
           style={{ marginTop: spacing.lg }}
         />
+      ) : releasesError ? (
+        <View style={styles.errorCard}>
+          <Text style={styles.errorText}>{releasesError}</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => releasesQuery.refetch()}
+          >
+            <RefreshCw color={colors.text} size={14} />
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
       ) : filteredReleases.length === 0 ? (
         <Text style={styles.emptyText}>No releases match this filter.</Text>
       ) : (
@@ -1241,10 +1628,26 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           );
         })
       )}
+
+      {hasMoreReleases && !loadingReleases && (
+        <TouchableOpacity
+          style={styles.loadMoreBtn}
+          onPress={handleLoadMoreReleases}
+          disabled={loadingMoreReleases}
+        >
+          {loadingMoreReleases ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Text style={styles.loadMoreText}>Load More Releases</Text>
+          )}
+        </TouchableOpacity>
+      )}
     </View>
   );
 
-  const renderTags = () => (
+  const renderTags = () => {
+    const visibleTags = showAllTags ? filteredTags : filteredTags.slice(0, 60);
+    return (
     <View style={styles.tabContent}>
       <View style={styles.controlsBar}>
         <ScrollView
@@ -1318,53 +1721,71 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       ) : filteredTags.length === 0 ? (
         <Text style={styles.emptyText}>No tags match the selected filters.</Text>
       ) : (
-        <View style={styles.tagsWrap}>
-          {filteredTags.slice(0, 80).map((tag) => {
-            const catMeta = formatTagCategory(tag.category);
-            const pct = Math.min(100, Math.max(15, (tag.rating / 3) * 100));
-            return (
-              <ScaleButton
-                key={tag.id}
-                style={styles.tagPill}
-                onPress={() =>
-                  navigation.navigate('Main', {
-                    screen: 'SearchTab',
-                    params: {
-                      initialTagId: tag.id,
-                      initialTagName: tag.name || tag.id,
-                    },
-                  })
-                }
-              >
-                <View style={styles.tagTop}>
-                  <View
-                    style={[styles.tagDot, { backgroundColor: catMeta.color }]}
-                  />
-                  <Text style={styles.tagName}>{tag.name}</Text>
-                  <Text style={styles.tagScore}>{tag.rating.toFixed(1)}</Text>
-                  {tag.spoiler > 0 && (
-                    <Text style={styles.tagSpoilerMark}>
-                      {tag.spoiler === 2 ? '!!' : '!'}
-                    </Text>
-                  )}
-                </View>
-                <View style={styles.tagBarTrack}>
-                  <View
-                    style={[
-                      styles.tagBarFill,
-                      { width: `${pct}%`, backgroundColor: catMeta.color },
-                    ]}
-                  />
-                </View>
-              </ScaleButton>
-            );
-          })}
-        </View>
+        <>
+          <View style={styles.tagsWrap}>
+            {visibleTags.map((tag) => {
+              const catMeta = formatTagCategory(tag.category);
+              const pct = Math.min(100, Math.max(15, (tag.rating / 3) * 100));
+              return (
+                <ScaleButton
+                  key={tag.id}
+                  style={styles.tagPill}
+                  onPress={() =>
+                    navigation.navigate('Main', {
+                      screen: 'SearchTab',
+                      params: {
+                        initialTagId: tag.id,
+                        initialTagName: tag.name || tag.id,
+                      },
+                    })
+                  }
+                >
+                  <View style={styles.tagTop}>
+                    <View
+                      style={[styles.tagDot, { backgroundColor: catMeta.color }]}
+                    />
+                    <Text style={styles.tagName}>{tag.name}</Text>
+                    <Text style={styles.tagScore}>{tag.rating.toFixed(1)}</Text>
+                    {tag.spoiler > 0 && (
+                      <Text style={styles.tagSpoilerMark}>
+                        {tag.spoiler === 2 ? '!!' : '!'}
+                      </Text>
+                    )}
+                  </View>
+                  <View style={styles.tagBarTrack}>
+                    <View
+                      style={[
+                        styles.tagBarFill,
+                        { width: `${pct}%`, backgroundColor: catMeta.color },
+                      ]}
+                    />
+                  </View>
+                </ScaleButton>
+              );
+            })}
+          </View>
+          {filteredTags.length > 60 && (
+            <TouchableOpacity
+              style={styles.loadMoreBtn}
+              onPress={() => setShowAllTags((prev) => !prev)}
+            >
+              <Text style={styles.loadMoreText}>
+                {showAllTags
+                  ? 'Show Fewer Tags'
+                  : `Show All ${filteredTags.length} Tags`}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </>
       )}
     </View>
-  );
+    );
+  };
 
-  const renderStaff = () => (
+  const renderStaff = () => {
+    const allVa = detail?.va || [];
+    const visibleVa = showAllVa ? allVa : allVa.slice(0, 40);
+    return (
     <View style={styles.tabContent}>
       {loadingDetail ? (
         <ActivityIndicator
@@ -1372,7 +1793,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           color={colors.primary}
           style={{ marginTop: spacing.lg }}
         />
-      ) : groupedStaff.length === 0 && (detail?.va?.length || 0) === 0 ? (
+      ) : groupedStaff.length === 0 && allVa.length === 0 ? (
         <Text style={styles.emptyText}>No staff credits listed.</Text>
       ) : (
         <>
@@ -1407,18 +1828,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             </View>
           ))}
 
-          {detail?.va && detail.va.length > 0 && (
+          {allVa.length > 0 && (
             <View style={styles.staffGroup}>
               <Text style={styles.staffRoleTitle}>
-                Voice Cast ({detail.va.length})
+                Voice Cast ({allVa.length})
               </Text>
               <View style={styles.card}>
-                {detail.va.slice(0, 40).map((entry, idx) => (
+                {visibleVa.map((entry, idx) => (
                   <TouchableOpacity
                     key={`${entry.character.id}-${entry.staff.id}-${idx}`}
                     style={[
                       styles.staffRow,
-                      idx === Math.min(detail.va!.length, 40) - 1 && {
+                      idx === visibleVa.length - 1 && {
                         borderBottomWidth: 0,
                       },
                     ]}
@@ -1454,12 +1875,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   </TouchableOpacity>
                 ))}
               </View>
+              {allVa.length > 40 && (
+                <TouchableOpacity
+                  style={styles.loadMoreBtn}
+                  onPress={() => setShowAllVa((prev) => !prev)}
+                >
+                  <Text style={styles.loadMoreText}>
+                    {showAllVa
+                      ? 'Show Fewer Voice Actors'
+                      : `Show All ${allVa.length} Voice Actors`}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
         </>
       )}
     </View>
-  );
+    );
+  };
 
   const renderRelated = () => (
     <View style={styles.tabContent}>
@@ -1548,10 +1982,14 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   );
 
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <ScrollView
         bounces={false}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: spacing.xxl + insets.bottom }}
       >
         {/* Atmospheric Backdrop */}
@@ -1563,6 +2001,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             style={styles.backdropImage}
           />
           <LinearGradient
+            pointerEvents="none"
             colors={[
               'rgba(9, 9, 15, 0.35)',
               'rgba(9, 9, 15, 0.78)',
@@ -1583,15 +2022,38 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               style={styles.circleBtn}
               onPress={() => navigation.goBack()}
               activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
             >
               <ArrowLeft color={colors.text} size={22} />
             </TouchableOpacity>
 
             <View style={styles.topBarRight}>
               <TouchableOpacity
+                style={[styles.circleBtn, bookmarked && styles.circleBtnActive]}
+                onPress={handleToggleBookmark}
+                disabled={!detail}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ selected: bookmarked }}
+                accessibilityLabel={
+                  bookmarked
+                    ? 'Remove visual novel from bookmarks'
+                    : 'Save visual novel to bookmarks'
+                }
+              >
+                <Bookmark
+                  color={bookmarked ? colors.primary : colors.text}
+                  fill={bookmarked ? colors.primary : 'transparent'}
+                  size={19}
+                />
+              </TouchableOpacity>
+              <TouchableOpacity
                 style={styles.circleBtn}
                 onPress={handleShare}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Share visual novel"
               >
                 <Share2 color={colors.text} size={19} />
               </TouchableOpacity>
@@ -1599,6 +2061,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 style={styles.circleBtn}
                 onPress={handleOpenVndb}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Open visual novel on VNDB"
               >
                 <ExternalLink color={colors.text} size={19} />
               </TouchableOpacity>
@@ -1606,6 +2070,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           </View>
         </View>
 
+        {detailError && !detail ? (
+          <View style={styles.errorCard}>
+            <AlertCircle color={colors.error} size={32} />
+            <Text style={styles.errorTitle}>Unable to load visual novel</Text>
+            <Text style={styles.errorText} selectable>
+              {detailError}
+            </Text>
+            <TouchableOpacity
+              style={styles.retryBtn}
+              onPress={() => detailQuery.refetch()}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading visual novel"
+            >
+              <RefreshCw color={colors.text} size={15} />
+              <Text style={styles.retryText}>Try Again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+        <>
         {/* Poster + Title Lockup */}
         <View style={styles.heroLockup}>
           <View style={styles.posterWrap}>
@@ -1644,16 +2127,32 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
             {detail ? (
               <>
-                <Text style={styles.title}>{detail.title}</Text>
+                <Text style={styles.title} selectable>
+                  {detail.title}
+                </Text>
                 {detail.alttitle ? (
-                  <Text style={styles.altTitle} numberOfLines={2}>
+                  <Text style={styles.altTitle} numberOfLines={2} selectable>
                     {detail.alttitle}
                   </Text>
                 ) : null}
                 {detail.developers && detail.developers.length > 0 ? (
-                  <Text style={styles.devLine} numberOfLines={1}>
-                    {detail.developers.map((d) => d.name).join(' · ')}
-                  </Text>
+                  <View style={styles.devLineRow}>
+                    {detail.developers.map((dev, idx) => (
+                      <React.Fragment key={dev.id}>
+                        {idx > 0 && <Text style={styles.devLineSep}>·</Text>}
+                        <TouchableOpacity
+                          onPress={() => handleOpenDeveloper(dev)}
+                          activeOpacity={0.75}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Browse visual novels by ${dev.name}`}
+                        >
+                          <Text style={styles.devLine} numberOfLines={1}>
+                            {dev.name}
+                          </Text>
+                        </TouchableOpacity>
+                      </React.Fragment>
+                    ))}
+                  </View>
                 ) : null}
               </>
             ) : (
@@ -1687,7 +2186,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.statValueRow}>
               <Clock color={colors.secondary} size={13} />
               <Text style={styles.statValue} numberOfLines={1}>
-                {lengthInfo.primary}
+                {detail ? lengthInfo.primary : '—'}
               </Text>
             </View>
             <Text style={styles.statLabel} numberOfLines={1}>
@@ -1701,11 +2200,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.statValueRow}>
               <Calendar color={colors.primary} size={13} />
               <Text style={styles.statValue} numberOfLines={1}>
-                {detail?.released ? detail.released.slice(0, 4) : 'TBA'}
+                {!detail
+                  ? '—'
+                  : detail.released
+                  ? detail.released.slice(0, 4)
+                  : 'TBA'}
               </Text>
             </View>
             <Text style={styles.statLabel} numberOfLines={1}>
-              {formatReleaseDate(detail?.released)}
+              {detail ? formatReleaseDate(detail.released) : 'Release'}
             </Text>
           </View>
 
@@ -1715,7 +2218,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.statValueRow}>
               <Globe color={colors.accent} size={13} />
               <Text style={styles.statValue}>
-                {detail?.languages?.length || 1}
+                {detail?.languages?.length ? detail.languages.length : '—'}
               </Text>
             </View>
             <Text style={styles.statLabel} numberOfLines={1}>
@@ -1737,7 +2240,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               <TouchableOpacity
                 key={tab.id}
                 style={[styles.tabBtn, active && styles.tabBtnActive]}
-                onPress={() => setActiveTab(tab.id)}
+                onPress={() => {
+                  if (tab.id !== activeTab) {
+                    hapticSelection();
+                    setActiveTab(tab.id);
+                  }
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={tab.label}
               >
                 <Text style={[styles.tabText, active && styles.tabTextActive]}>
                   {tab.label}
@@ -1773,7 +2284,22 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           {activeTab === 'Staff' && renderStaff()}
           {activeTab === 'Related' && renderRelated()}
         </FadeInView>
+        </>
+        )}
       </ScrollView>
+
+      {bookmarkToast && (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.bookmarkToast,
+            { bottom: Math.max(insets.bottom, spacing.md) + spacing.md },
+          ]}
+        >
+          <Bookmark color={colors.primary} fill={colors.primary} size={14} />
+          <Text style={styles.bookmarkToastText}>{bookmarkToast}</Text>
+        </View>
+      )}
 
       {/* Fullscreen Screenshot Lightbox */}
       <LightboxModal
@@ -1783,7 +2309,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
         onChangeIndex={setLightboxIndex}
         onClose={() => setLightboxVisible(false)}
       />
-    </View>
+    </KeyboardAvoidingView>
   );
 };
 
@@ -1889,11 +2415,22 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: 3,
   },
+  devLineRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 5,
+  },
   devLine: {
     fontSize: 13,
     fontWeight: '700',
     color: colors.primary,
-    marginTop: 5,
+  },
+  devLineSep: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textSubtle,
   },
   statsStrip: {
     flexDirection: 'row',
@@ -2722,5 +3259,167 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     textAlign: 'center',
     paddingVertical: spacing.xl,
+  },
+  readOnlyBadge: {
+    color: colors.warning,
+    backgroundColor: colors.warningMuted,
+    fontSize: 10.5,
+    fontWeight: '700',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: borderRadius.xs,
+    overflow: 'hidden',
+  },
+  errorCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xl,
+    gap: spacing.sm,
+  },
+  errorTitle: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  errorText: {
+    color: colors.textMuted,
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    marginTop: spacing.xs,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.md + 4,
+    paddingVertical: 10,
+    borderRadius: borderRadius.round,
+  },
+  retryText: {
+    color: colors.text,
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  circleBtnActive: {
+    backgroundColor: 'rgba(255, 46, 147, 0.22)',
+    borderColor: colors.primaryBorder,
+  },
+  scoreHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.sm + 2,
+    marginBottom: spacing.xs + 2,
+  },
+  exactScoreBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.secondaryMuted,
+    borderWidth: 1,
+    borderColor: colors.secondaryBorder,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: borderRadius.round,
+  },
+  exactScoreText: {
+    color: colors.secondary,
+    fontSize: 11.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  scorePillPartial: {
+    backgroundColor: colors.secondaryMuted,
+    borderColor: colors.secondaryBorder,
+  },
+  scorePillTextPartial: {
+    color: colors.secondary,
+    fontWeight: '800',
+  },
+  fineTuneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    gap: spacing.sm,
+  },
+  fineTuneLabel: {
+    color: colors.textMuted,
+    fontSize: 11.5,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  fineTuneControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  fineTuneBtn: {
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: borderRadius.sm,
+  },
+  fineTuneBtnDisabled: {
+    opacity: 0.35,
+  },
+  fineTuneBtnText: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  fineTuneBtnTextDisabled: {
+    color: colors.textSubtle,
+  },
+  infoValueLink: {
+    color: colors.primary,
+    fontSize: 13.5,
+    fontWeight: '700',
+    textAlign: 'right',
+  },
+  quoteAuthorBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 2,
+    marginTop: 5,
+  },
+  quoteAuthorLink: {
+    color: colors.accent,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  bookmarkToast: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: borderRadius.round,
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  bookmarkToastText: {
+    color: colors.text,
+    fontSize: 12.5,
+    fontWeight: '700',
   },
 });

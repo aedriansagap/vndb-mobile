@@ -20,7 +20,7 @@ export const FadeInView: React.FC<FadeInViewProps> = ({
   const translateY = useRef(new Animated.Value(slideUpOffset)).current;
 
   useEffect(() => {
-    Animated.sequence([
+    const anim = Animated.sequence([
       Animated.delay(delay),
       Animated.parallel([
         Animated.timing(fadeAnim, {
@@ -34,7 +34,9 @@ export const FadeInView: React.FC<FadeInViewProps> = ({
           useNativeDriver: true,
         }),
       ]),
-    ]).start();
+    ]);
+    anim.start();
+    return () => anim.stop();
   }, [delay, duration, fadeAnim, translateY]);
 
   return (

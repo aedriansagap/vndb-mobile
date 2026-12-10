@@ -1,5 +1,25 @@
 const API_BASE_URL = 'https://api.vndb.org/kana';
 
+export class VndbApiError extends Error {
+  status: number;
+  isAuthError: boolean;
+  isRateLimited: boolean;
+  isNetworkError: boolean;
+
+  constructor(
+    message: string,
+    status: number,
+    options?: { isNetworkError?: boolean }
+  ) {
+    super(message);
+    this.name = 'VndbApiError';
+    this.status = status;
+    this.isAuthError = status === 401;
+    this.isRateLimited = status === 429;
+    this.isNetworkError = Boolean(options?.isNetworkError);
+  }
+}
+
 export type VndbEndpoint =
   | 'vn'
   | 'release'
@@ -22,6 +42,7 @@ interface FetchOptions {
   count?: boolean;
   compact_filters?: boolean;
   normalized_filters?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface VndbResponse<T> {
@@ -30,31 +51,100 @@ export interface VndbResponse<T> {
   more?: boolean;
 }
 
-export const fetchVndb = async <T>({
-  endpoint,
-  ...body
-}: FetchOptions): Promise<VndbResponse<T>> => {
-  const response = await fetch(`${API_BASE_URL}/${endpoint}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
-
-  if (!response.ok) {
-    let detail = '';
-    try {
-      detail = await response.text();
-    } catch {
-      // Ignore response body read error
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
     }
-    throw new Error(
-      `VNDB API error (${response.status}): ${detail || response.statusText}`
-    );
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function requestVndb<T>(
+  url: string,
+  init: RequestInit,
+  options?: { retryOnRateLimit?: boolean }
+): Promise<T> {
+  const maxAttempts = options?.retryOnRateLimit === false ? 1 : 3;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(url, init);
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
+      throw new VndbApiError(
+        'Unable to reach VNDB. Check your internet connection.',
+        0,
+        { isNetworkError: true }
+      );
+    }
+
+    if (response.status === 429 && attempt < maxAttempts - 1) {
+      const retryAfterHeader = response.headers.get('Retry-After');
+      const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+      const delayMs =
+        Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(retryAfterSec * 1000, 5000)
+          : Math.pow(2, attempt) * 1000;
+      await sleep(delayMs, init.signal ?? undefined);
+      continue;
+    }
+
+    if (!response.ok) {
+      let detail = '';
+      try {
+        detail = await response.text();
+      } catch {
+        // Ignore response body read error
+      }
+      const message =
+        response.status === 401
+          ? 'Invalid or expired VNDB API token.'
+          : response.status === 429
+          ? 'VNDB rate limit reached. Please wait a moment and try again.'
+          : `VNDB API error (${response.status}): ${detail || response.statusText}`;
+      throw new VndbApiError(message, response.status);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    return (await response.json()) as T;
   }
 
-  return (await response.json()) as VndbResponse<T>;
+  throw new VndbApiError('VNDB request failed after retries.', 429);
+}
+
+export const fetchVndb = async <T>({
+  endpoint,
+  signal,
+  ...body
+}: FetchOptions): Promise<VndbResponse<T>> => {
+  return requestVndb<VndbResponse<T>>(
+    `${API_BASE_URL}/${endpoint}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal,
+    },
+    { retryOnRateLimit: true }
+  );
 };
 
 // --- Data Models ---
@@ -298,14 +388,19 @@ export interface UserListEntry {
 
 // --- Field Presets ---
 
-const VN_SUMMARY_FIELDS =
-  'id, title, alttitle, released, olang, devstatus, length, length_minutes, length_votes, rating, votecount, platforms, languages, description, developers{id,name}, image{id,url,thumbnail,dims,sexual,violence}';
+// Lean card projection (omits bulky description for Search/Profile lists)
+const VN_CARD_FIELDS =
+  'id, title, alttitle, released, olang, devstatus, length, length_minutes, rating, votecount, platforms, languages, developers{id,name}, image{id,url,thumbnail,dims,sexual,violence}';
+
+// Home discovery projection (includes description for the featured hero spotlight)
+const VN_SUMMARY_FIELDS = `${VN_CARD_FIELDS}, length_votes, description`;
 
 const VN_DETAIL_FIELDS =
   'id, title, alttitle, aliases, olang, devstatus, released, languages, platforms, length, length_minutes, length_votes, average, rating, votecount, description, image{id,url,thumbnail,dims,sexual,violence}, developers{id,name,original,type}, extlinks{url,label,name}, relations{id,title,alttitle,relation,relation_official,rating,released,image{id,url,thumbnail,sexual,violence}}, screenshots{id,url,thumbnail,dims,sexual,violence}, staff{id,name,original,role,note}, va{note,staff{id,name,original},character{id,name}}, tags{id,name,category,rating,spoiler,lie}';
 
-const CHARACTER_FIELDS =
-  'id, name, original, aliases, description, image{id,url,dims,sexual,violence}, blood_type, height, weight, bust, waist, hips, cup, age, birthday, sex, gender, vns{id,title,role,spoiler}, traits{id,name,group_id,group_name,spoiler,lie,sexual}';
+// Lean character list projection for search results and VN cast grids
+const CHARACTER_LIST_FIELDS =
+  'id, name, original, image{id,url,dims,sexual,violence}, vns{id,title,role,spoiler}';
 
 const CHARACTER_DETAIL_FIELDS =
   'id, name, original, aliases, description, image{id,url,dims,sexual,violence}, blood_type, height, weight, bust, waist, hips, cup, age, birthday, sex, gender, vns{id,title,alttitle,role,spoiler,released,rating,image{id,url,thumbnail,sexual,violence}}, traits{id,name,group_id,group_name,spoiler,lie,sexual}';
@@ -324,8 +419,11 @@ export type DiscoverCategory =
 export const fetchVNsByCategory = async (
   category: DiscoverCategory,
   page: number = 1,
-  results: number = 20
+  results: number = 20,
+  signal?: AbortSignal
 ) => {
+  const fields = page === 1 ? VN_SUMMARY_FIELDS : VN_CARD_FIELDS;
+
   switch (category) {
     case 'most_popular':
       return fetchVndb<VN>({
@@ -335,7 +433,8 @@ export const fetchVNsByCategory = async (
         reverse: true,
         results,
         page,
-        fields: VN_SUMMARY_FIELDS,
+        fields,
+        signal,
       });
     case 'new_releases':
       return fetchVndb<VN>({
@@ -350,7 +449,8 @@ export const fetchVNsByCategory = async (
         reverse: true,
         results,
         page,
-        fields: VN_SUMMARY_FIELDS,
+        fields,
+        signal,
       });
     case 'upcoming':
       return fetchVndb<VN>({
@@ -364,7 +464,8 @@ export const fetchVNsByCategory = async (
         reverse: false,
         results,
         page,
-        fields: VN_SUMMARY_FIELDS,
+        fields,
+        signal,
       });
     case 'top_rated':
     default:
@@ -375,13 +476,11 @@ export const fetchVNsByCategory = async (
         reverse: true,
         results,
         page,
-        fields: VN_SUMMARY_FIELDS,
+        fields,
+        signal,
       });
   }
 };
-
-export const fetchPopularVNs = async (page: number = 1) =>
-  fetchVNsByCategory('top_rated', page);
 
 export interface AdvancedSearchParams {
   query?: string;
@@ -393,7 +492,9 @@ export interface AdvancedSearchParams {
   language?: string | null;
   length?: number | null;
   tagId?: string | null;
+  producerId?: string | null;
   devStatus?: number | null;
+  signal?: AbortSignal;
 }
 
 export const searchVNsAdvanced = async ({
@@ -406,7 +507,9 @@ export const searchVNsAdvanced = async ({
   language,
   length,
   tagId,
+  producerId,
   devStatus,
+  signal,
 }: AdvancedSearchParams) => {
   const predicates: unknown[][] = [];
   const trimmed = query?.trim() || '';
@@ -425,6 +528,9 @@ export const searchVNsAdvanced = async ({
   }
   if (tagId) {
     predicates.push(['tag', '=', [tagId, 0, 1.0]]);
+  }
+  if (producerId) {
+    predicates.push(['developer', '=', ['id', '=', producerId]]);
   }
   if (devStatus !== undefined && devStatus !== null) {
     predicates.push(['devstatus', '=', devStatus]);
@@ -460,14 +566,16 @@ export const searchVNsAdvanced = async ({
     reverse: effectiveReverse,
     results,
     page,
-    fields: VN_SUMMARY_FIELDS,
+    fields: VN_CARD_FIELDS,
+    signal,
   });
 };
 
-export const searchVNs = async (query: string, page: number = 1) =>
-  searchVNsAdvanced({ query, page });
-
-export const searchCharacters = async (query: string, page: number = 1) => {
+export const searchCharacters = async (
+  query: string,
+  page: number = 1,
+  signal?: AbortSignal
+) => {
   const trimmed = query.trim();
   return fetchVndb<Character>({
     endpoint: 'character',
@@ -476,11 +584,12 @@ export const searchCharacters = async (query: string, page: number = 1) => {
     reverse: trimmed ? true : false,
     results: 24,
     page,
-    fields: CHARACTER_FIELDS,
+    fields: CHARACTER_LIST_FIELDS,
+    signal,
   });
 };
 
-export const searchTags = async (query: string) => {
+export const searchTags = async (query: string, signal?: AbortSignal) => {
   const trimmed = query.trim();
   return fetchVndb<Tag>({
     endpoint: 'tag',
@@ -489,44 +598,60 @@ export const searchTags = async (query: string) => {
     reverse: true,
     results: 15,
     fields: 'id, name, category, vn_count',
+    signal,
   });
 };
 
 // --- Detail Calls ---
 
-export const fetchVNDetails = async (vnId: string): Promise<VNDetail | null> => {
+export const fetchVNDetails = async (
+  vnId: string,
+  signal?: AbortSignal
+): Promise<VNDetail | null> => {
   const data = await fetchVndb<VNDetail>({
     endpoint: 'vn',
     filters: ['id', '=', vnId],
     results: 1,
     fields: VN_DETAIL_FIELDS,
+    signal,
   });
   return data.results[0] || null;
 };
 
-export const fetchVNCharacters = async (vnId: string, page: number = 1) => {
+export const fetchVNCharacters = async (
+  vnId: string,
+  page: number = 1,
+  signal?: AbortSignal
+) => {
   return fetchVndb<Character>({
     endpoint: 'character',
     filters: ['vn', '=', ['id', '=', vnId]],
     results: 40,
     page,
-    fields: CHARACTER_FIELDS,
+    fields: CHARACTER_LIST_FIELDS,
+    signal,
   });
 };
 
 export const fetchCharacterDetails = async (
-  charId: string
+  charId: string,
+  signal?: AbortSignal
 ): Promise<Character | null> => {
   const data = await fetchVndb<Character>({
     endpoint: 'character',
     filters: ['id', '=', charId],
     results: 1,
     fields: CHARACTER_DETAIL_FIELDS,
+    signal,
   });
   return data.results[0] || null;
 };
 
-export const fetchVNReleases = async (vnId: string, page: number = 1) => {
+export const fetchVNReleases = async (
+  vnId: string,
+  page: number = 1,
+  signal?: AbortSignal
+) => {
   return fetchVndb<Release>({
     endpoint: 'release',
     filters: ['vn', '=', ['id', '=', vnId]],
@@ -535,10 +660,11 @@ export const fetchVNReleases = async (vnId: string, page: number = 1) => {
     sort: 'released',
     reverse: true,
     fields: RELEASE_FIELDS,
+    signal,
   });
 };
 
-export const fetchVNQuotes = async (vnId: string) => {
+export const fetchVNQuotes = async (vnId: string, signal?: AbortSignal) => {
   return fetchVndb<Quote>({
     endpoint: 'quote',
     filters: ['vn', '=', ['id', '=', vnId]],
@@ -546,77 +672,80 @@ export const fetchVNQuotes = async (vnId: string) => {
     reverse: true,
     results: 5,
     fields: 'id, quote, score, character{id,name}',
+    signal,
   });
 };
 
-export const fetchRandomQuote = async (): Promise<Quote | null> => {
+export const fetchRandomQuote = async (
+  signal?: AbortSignal
+): Promise<Quote | null> => {
   const data = await fetchVndb<Quote>({
     endpoint: 'quote',
     filters: ['random', '=', 1],
     results: 1,
     fields: 'id, quote, score, vn{id,title}, character{id,name}',
+    signal,
   });
   return data.results[0] || null;
 };
 
-export const fetchVndbStats = async (): Promise<VndbStats> => {
-  const response = await fetch(`${API_BASE_URL}/stats`);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch VNDB stats (${response.status})`);
-  }
-  return (await response.json()) as VndbStats;
-};
-
-export const fetchTags = async (tagIds: string[]) => {
-  if (tagIds.length === 0) return { results: [] as Tag[] };
-  const idFilters = tagIds.map((id) => ['id', '=', id]);
-  const filters = idFilters.length === 1 ? idFilters[0] : ['or', ...idFilters];
-
-  return fetchVndb<Tag>({
-    endpoint: 'tag',
-    filters,
-    results: 100,
-    fields: 'id, name, category, vn_count',
-  });
+export const fetchVndbStats = async (
+  signal?: AbortSignal
+): Promise<VndbStats> => {
+  return requestVndb<VndbStats>(
+    `${API_BASE_URL}/stats`,
+    { method: 'GET', signal },
+    { retryOnRateLimit: true }
+  );
 };
 
 // --- Authenticated User & List Calls ---
 
-export const fetchAuthInfo = async (token: string): Promise<AuthInfo> => {
-  const response = await fetch(`${API_BASE_URL}/authinfo`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Token ${token.trim()}`,
+export const fetchAuthInfo = async (
+  token: string,
+  signal?: AbortSignal
+): Promise<AuthInfo> => {
+  return requestVndb<AuthInfo>(
+    `${API_BASE_URL}/authinfo`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Token ${token.trim()}`,
+      },
+      signal,
     },
-  });
-  if (!response.ok) throw new Error('Invalid or expired API token');
-  return (await response.json()) as AuthInfo;
+    { retryOnRateLimit: true }
+  );
 };
 
-export const fetchUserInfo = async (userId: string): Promise<UserInfo | null> => {
-  const response = await fetch(
-    `${API_BASE_URL}/user?q=${encodeURIComponent(userId)}&fields=lengthvotes,lengthvotes_sum`
+export const fetchUserInfo = async (
+  userId: string,
+  signal?: AbortSignal
+): Promise<UserInfo | null> => {
+  const data = await requestVndb<Record<string, UserInfo | null>>(
+    `${API_BASE_URL}/user?q=${encodeURIComponent(userId)}&fields=lengthvotes,lengthvotes_sum`,
+    { method: 'GET', signal },
+    { retryOnRateLimit: true }
   );
-  if (!response.ok) return null;
-  const data = (await response.json()) as Record<string, UserInfo | null>;
   return data[userId] || null;
 };
 
 export const fetchUserLabels = async (
   token: string,
-  userId: string
+  userId: string,
+  signal?: AbortSignal
 ): Promise<UserLabel[]> => {
-  const response = await fetch(
+  const data = await requestVndb<{ labels?: UserLabel[] }>(
     `${API_BASE_URL}/ulist_labels?user=${encodeURIComponent(userId)}&fields=count`,
     {
       method: 'GET',
       headers: {
         Authorization: `Token ${token.trim()}`,
       },
-    }
+      signal,
+    },
+    { retryOnRateLimit: true }
   );
-  if (!response.ok) throw new Error('Failed to fetch user labels');
-  const data = (await response.json()) as { labels?: UserLabel[] };
   return data.labels || [];
 };
 
@@ -626,6 +755,7 @@ export interface FetchUserListOptions {
   labelId?: number | null;
   sort?: 'lastmod' | 'vote' | 'rating' | 'title' | 'released' | 'added';
   reverse?: boolean;
+  signal?: AbortSignal;
 }
 
 export const fetchUserList = async (
@@ -639,6 +769,7 @@ export const fetchUserList = async (
     labelId = null,
     sort = 'lastmod',
     reverse = sort !== 'title',
+    signal,
   } = options;
 
   const body: Record<string, unknown> = {
@@ -647,46 +778,52 @@ export const fetchUserList = async (
     page,
     sort,
     reverse,
-    fields: `id, vote, notes, started, finished, added, lastmod, labels{id,label}, vn{${VN_SUMMARY_FIELDS}}`,
+    fields: `id, vote, notes, started, finished, added, lastmod, labels{id,label}, vn{${VN_CARD_FIELDS}}`,
   };
 
   if (labelId !== null) {
     body.filters = ['label', '=', labelId];
   }
 
-  const response = await fetch(`${API_BASE_URL}/ulist`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Token ${token.trim()}`,
+  return requestVndb<VndbResponse<UserListEntry>>(
+    `${API_BASE_URL}/ulist`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Token ${token.trim()}`,
+      },
+      body: JSON.stringify(body),
+      signal,
     },
-    body: JSON.stringify(body),
-  });
-
-  if (!response.ok) throw new Error('Failed to fetch user list');
-  return (await response.json()) as VndbResponse<UserListEntry>;
+    { retryOnRateLimit: true }
+  );
 };
 
 export const fetchUserListEntry = async (
   token: string,
   userId: string,
-  vnId: string
+  vnId: string,
+  signal?: AbortSignal
 ): Promise<VndbResponse<UserListEntry>> => {
-  const response = await fetch(`${API_BASE_URL}/ulist`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Token ${token.trim()}`,
+  return requestVndb<VndbResponse<UserListEntry>>(
+    `${API_BASE_URL}/ulist`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Token ${token.trim()}`,
+      },
+      body: JSON.stringify({
+        user: userId,
+        filters: ['vn', '=', ['id', '=', vnId]],
+        results: 1,
+        fields: 'id, vote, notes, started, finished, labels{id,label}',
+      }),
+      signal,
     },
-    body: JSON.stringify({
-      user: userId,
-      filters: ['vn', '=', ['id', '=', vnId]],
-      results: 1,
-      fields: 'id, vote, notes, started, finished, labels{id,label}',
-    }),
-  });
-  if (!response.ok) throw new Error('Failed to fetch list entry');
-  return (await response.json()) as VndbResponse<UserListEntry>;
+    { retryOnRateLimit: true }
+  );
 };
 
 export const updateUserList = async (
@@ -697,17 +834,22 @@ export const updateUserList = async (
     labels_unset?: number[];
     vote?: number | null;
     notes?: string | null;
+    started?: string | null;
+    finished?: string | null;
   }
 ): Promise<boolean> => {
-  const response = await fetch(`${API_BASE_URL}/ulist/${vnId}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Token ${token.trim()}`,
+  await requestVndb<void>(
+    `${API_BASE_URL}/ulist/${vnId}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Token ${token.trim()}`,
+      },
+      body: JSON.stringify(options),
     },
-    body: JSON.stringify(options),
-  });
-  if (!response.ok) throw new Error('Failed to update user list');
+    { retryOnRateLimit: false }
+  );
   return true;
 };
 
@@ -715,12 +857,15 @@ export const deleteUserListEntry = async (
   token: string,
   vnId: string
 ): Promise<boolean> => {
-  const response = await fetch(`${API_BASE_URL}/ulist/${vnId}`, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Token ${token.trim()}`,
+  await requestVndb<void>(
+    `${API_BASE_URL}/ulist/${vnId}`,
+    {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Token ${token.trim()}`,
+      },
     },
-  });
-  if (!response.ok) throw new Error('Failed to remove from user list');
+    { retryOnRateLimit: false }
+  );
   return true;
 };

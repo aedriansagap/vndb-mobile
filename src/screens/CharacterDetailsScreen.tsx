@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -11,7 +11,9 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useQuery } from '@tanstack/react-query';
 import {
+  AlertCircle,
   ArrowLeft,
   Cake,
   ChevronRight,
@@ -19,6 +21,7 @@ import {
   ExternalLink,
   Eye,
   Mic,
+  RefreshCw,
   Ruler,
   Scale,
   Share2,
@@ -27,7 +30,8 @@ import {
   User as UserIcon,
 } from 'lucide-react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Character, fetchCharacterDetails } from '../api/vndb';
+import { fetchCharacterDetails } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { RootStackParamList } from '../navigation/types';
 import { SafeImage } from '../components/SafeImage';
 import { VndbText } from '../components/VndbText';
@@ -62,29 +66,38 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
   const charId = route.params.characterId || initialChar?.id || '';
   const voiceActors = route.params.voiceActors || [];
 
-  const [character, setCharacter] = useState<Character | null>(
-    initialChar || null
-  );
-  const [loading, setLoading] = useState(true);
   const [spoilerLevel, setSpoilerLevel] =
     useState<SpoilerLevel>(defaultSpoilerLevel);
 
-  useEffect(() => {
-    if (!charId) return;
-    let mounted = true;
-    setLoading(true);
-    fetchCharacterDetails(charId)
-      .then((res) => {
-        if (mounted && res) setCharacter(res);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [charId]);
+  const charQuery = useQuery({
+    queryKey: queryKeys.characterDetail(charId),
+    enabled: Boolean(charId),
+    queryFn: ({ signal }) => fetchCharacterDetails(charId, signal),
+  });
+
+  const character = charQuery.data ?? initialChar ?? null;
+  const loading = charQuery.isPending;
+  const error =
+    charQuery.isError
+      ? charQuery.error instanceof Error
+        ? charQuery.error.message
+        : 'Failed to load character details'
+      : null;
+
+  const handleRetry = useCallback(() => {
+    charQuery.refetch();
+  }, [charQuery]);
+
+  const handleVndbLink = useCallback(
+    (target: { type: 'vn' | 'character'; id: string }) => {
+      if (target.type === 'vn') {
+        navigation.push('Details', { vnId: target.id });
+      } else if (target.id !== charId) {
+        navigation.push('CharacterDetails', { characterId: target.id });
+      }
+    },
+    [navigation, charId]
+  );
 
   const handleShare = () => {
     if (!charId) return;
@@ -230,6 +243,7 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
             allowReveal
           />
           <LinearGradient
+            pointerEvents="none"
             colors={[
               'rgba(9, 9, 15, 0.25)',
               'rgba(9, 9, 15, 0.65)',
@@ -249,16 +263,25 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
             <TouchableOpacity
               style={styles.circleBtn}
               onPress={() => navigation.goBack()}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
             >
               <ArrowLeft color={colors.text} size={22} />
             </TouchableOpacity>
             <View style={styles.topBarRight}>
-              <TouchableOpacity style={styles.circleBtn} onPress={handleShare}>
+              <TouchableOpacity
+                style={styles.circleBtn}
+                onPress={handleShare}
+                accessibilityRole="button"
+                accessibilityLabel="Share character"
+              >
                 <Share2 color={colors.text} size={19} />
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.circleBtn}
                 onPress={handleOpenVndb}
+                accessibilityRole="button"
+                accessibilityLabel="Open character on VNDB"
               >
                 <ExternalLink color={colors.text} size={19} />
               </TouchableOpacity>
@@ -268,14 +291,36 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
 
         {/* Character Info Body */}
         <View style={styles.contentContainer}>
+          {error && !character ? (
+            <View style={styles.errorBox}>
+              <AlertCircle color={colors.error} size={30} />
+              <Text style={styles.errorTitle}>Unable to load character</Text>
+              <Text style={styles.errorText} selectable>
+                {error}
+              </Text>
+              <TouchableOpacity
+                style={styles.retryBtn}
+                onPress={handleRetry}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading character"
+              >
+                <RefreshCw color={colors.text} size={15} />
+                <Text style={styles.retryText}>Try Again</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
           <FadeInView delay={0} duration={260} slideUpOffset={10}>
-            <Text style={styles.title}>{character?.name || 'Loading...'}</Text>
+            <Text style={styles.title} selectable>
+              {character?.name || 'Loading...'}
+            </Text>
             {character?.original ? (
-              <Text style={styles.altTitle}>{character.original}</Text>
+              <Text style={styles.altTitle} selectable>
+                {character.original}
+              </Text>
             ) : null}
 
             {character?.aliases && character.aliases.length > 0 ? (
-              <Text style={styles.aliases}>
+              <Text style={styles.aliases} selectable>
                 Also known as: {character.aliases.join(' · ')}
               </Text>
             ) : null}
@@ -321,7 +366,10 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Biography</Text>
               <View style={styles.card}>
-                <VndbText text={character?.description} />
+                <VndbText
+                  text={character?.description}
+                  onNavigateVndbLink={handleVndbLink}
+                />
               </View>
             </View>
 
@@ -467,6 +515,7 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
               </View>
             )}
           </FadeInView>
+          )}
         </View>
       </ScrollView>
     </View>
@@ -753,5 +802,38 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     fontStyle: 'italic',
     fontSize: 13.5,
+  },
+  errorBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: spacing.xl,
+    paddingHorizontal: spacing.md,
+    gap: spacing.sm,
+  },
+  errorTitle: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  errorText: {
+    color: colors.textMuted,
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    marginTop: spacing.xs,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.md + 4,
+    paddingVertical: 10,
+    borderRadius: borderRadius.round,
+  },
+  retryText: {
+    color: colors.text,
+    fontSize: 13.5,
+    fontWeight: '700',
   },
 });

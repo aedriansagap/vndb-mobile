@@ -1,7 +1,19 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+  useMemo,
+} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export type SpoilerLevel = 0 | 1 | 2;
+
+interface StoredPrefs {
+  blurNsfw: boolean;
+  defaultSpoilerLevel: SpoilerLevel;
+}
 
 interface PreferencesContextValue {
   blurNsfw: boolean;
@@ -33,79 +45,85 @@ const PreferencesContext = createContext<PreferencesContextValue>({
 export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [blurNsfw, setBlurNsfwState] = useState(true);
-  const [defaultSpoilerLevel, setDefaultSpoilerLevelState] =
-    useState<SpoilerLevel>(0);
+  const [prefs, setPrefs] = useState<StoredPrefs>({
+    blurNsfw: true,
+    defaultSpoilerLevel: 0,
+  });
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
+    let mounted = true;
     (async () => {
       try {
         const [rawPrefs, rawRecent] = await Promise.all([
           AsyncStorage.getItem(PREFS_KEY),
           AsyncStorage.getItem(RECENT_SEARCHES_KEY),
         ]);
+        if (!mounted) return;
         if (rawPrefs) {
           const parsed = JSON.parse(rawPrefs);
-          if (typeof parsed.blurNsfw === 'boolean') {
-            setBlurNsfwState(parsed.blurNsfw);
-          }
-          if ([0, 1, 2].includes(parsed.defaultSpoilerLevel)) {
-            setDefaultSpoilerLevelState(parsed.defaultSpoilerLevel);
-          }
+          setPrefs((prev) => ({
+            blurNsfw:
+              typeof parsed.blurNsfw === 'boolean'
+                ? parsed.blurNsfw
+                : prev.blurNsfw,
+            defaultSpoilerLevel: [0, 1, 2].includes(parsed.defaultSpoilerLevel)
+              ? parsed.defaultSpoilerLevel
+              : prev.defaultSpoilerLevel,
+          }));
         }
         if (rawRecent) {
           const parsedRecent = JSON.parse(rawRecent);
           if (Array.isArray(parsedRecent)) {
-            setRecentSearches(parsedRecent.filter((s) => typeof s === 'string'));
+            setRecentSearches(
+              parsedRecent.filter((s): s is string => typeof s === 'string')
+            );
           }
         }
       } catch {
         // Ignore storage read errors and fall back to defaults
+      } finally {
+        if (mounted) setHydrated(true);
       }
     })();
+
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const persistPrefs = useCallback(
-    async (nextBlur: boolean, nextSpoiler: SpoilerLevel) => {
-      try {
-        await AsyncStorage.setItem(
-          PREFS_KEY,
-          JSON.stringify({
-            blurNsfw: nextBlur,
-            defaultSpoilerLevel: nextSpoiler,
-          })
-        );
-      } catch {
-        // Ignore storage write errors
-      }
-    },
-    []
-  );
+  // Persist prefs outside state updaters (StrictMode-safe, avoids stale sibling closures)
+  useEffect(() => {
+    if (!hydrated) return;
+    AsyncStorage.setItem(PREFS_KEY, JSON.stringify(prefs)).catch(() => {});
+  }, [prefs, hydrated]);
 
-  const setBlurNsfw = useCallback(
-    (value: boolean) => {
-      setBlurNsfwState(value);
-      persistPrefs(value, defaultSpoilerLevel);
-    },
-    [defaultSpoilerLevel, persistPrefs]
-  );
+  useEffect(() => {
+    if (!hydrated) return;
+    AsyncStorage.setItem(
+      RECENT_SEARCHES_KEY,
+      JSON.stringify(recentSearches)
+    ).catch(() => {});
+  }, [recentSearches, hydrated]);
+
+  const setBlurNsfw = useCallback((value: boolean) => {
+    setPrefs((prev) =>
+      prev.blurNsfw === value ? prev : { ...prev, blurNsfw: value }
+    );
+  }, []);
 
   const toggleBlurNsfw = useCallback(() => {
-    setBlurNsfwState((prev) => {
-      const next = !prev;
-      persistPrefs(next, defaultSpoilerLevel);
-      return next;
-    });
-  }, [defaultSpoilerLevel, persistPrefs]);
+    setPrefs((prev) => ({ ...prev, blurNsfw: !prev.blurNsfw }));
+  }, []);
 
-  const setDefaultSpoilerLevel = useCallback(
-    (level: SpoilerLevel) => {
-      setDefaultSpoilerLevelState(level);
-      persistPrefs(blurNsfw, level);
-    },
-    [blurNsfw, persistPrefs]
-  );
+  const setDefaultSpoilerLevel = useCallback((level: SpoilerLevel) => {
+    setPrefs((prev) =>
+      prev.defaultSpoilerLevel === level
+        ? prev
+        : { ...prev, defaultSpoilerLevel: level }
+    );
+  }, []);
 
   const addRecentSearch = useCallback((term: string) => {
     const clean = term.trim();
@@ -114,43 +132,45 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
       const filtered = prev.filter(
         (item) => item.toLowerCase() !== clean.toLowerCase()
       );
-      const next = [clean, ...filtered].slice(0, 8);
-      AsyncStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next)).catch(
-        () => {}
-      );
-      return next;
+      return [clean, ...filtered].slice(0, 8);
     });
   }, []);
 
   const removeRecentSearch = useCallback((term: string) => {
-    setRecentSearches((prev) => {
-      const next = prev.filter((item) => item !== term);
-      AsyncStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next)).catch(
-        () => {}
-      );
-      return next;
-    });
+    setRecentSearches((prev) => prev.filter((item) => item !== term));
   }, []);
 
   const clearRecentSearches = useCallback(() => {
     setRecentSearches([]);
-    AsyncStorage.removeItem(RECENT_SEARCHES_KEY).catch(() => {});
   }, []);
 
+  const value = useMemo<PreferencesContextValue>(
+    () => ({
+      blurNsfw: prefs.blurNsfw,
+      setBlurNsfw,
+      toggleBlurNsfw,
+      defaultSpoilerLevel: prefs.defaultSpoilerLevel,
+      setDefaultSpoilerLevel,
+      recentSearches,
+      addRecentSearch,
+      removeRecentSearch,
+      clearRecentSearches,
+    }),
+    [
+      prefs.blurNsfw,
+      prefs.defaultSpoilerLevel,
+      setBlurNsfw,
+      toggleBlurNsfw,
+      setDefaultSpoilerLevel,
+      recentSearches,
+      addRecentSearch,
+      removeRecentSearch,
+      clearRecentSearches,
+    ]
+  );
+
   return (
-    <PreferencesContext.Provider
-      value={{
-        blurNsfw,
-        setBlurNsfw,
-        toggleBlurNsfw,
-        defaultSpoilerLevel,
-        setDefaultSpoilerLevel,
-        recentSearches,
-        addRecentSearch,
-        removeRecentSearch,
-        clearRecentSearches,
-      }}
-    >
+    <PreferencesContext.Provider value={value}>
       {children}
     </PreferencesContext.Provider>
   );

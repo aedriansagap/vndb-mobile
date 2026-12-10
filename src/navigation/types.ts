@@ -9,6 +9,9 @@ export type MainTabParamList = {
         initialTagName?: string;
         initialQuery?: string;
         initialPlatform?: string;
+        initialLanguage?: string;
+        initialProducerId?: string;
+        initialProducerName?: string;
       }
     | undefined;
   ProfileTab: undefined;
