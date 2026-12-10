@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
   Pressable,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
   BookOpen,
@@ -40,6 +41,7 @@ import {
   searchTags,
   searchVNsAdvanced,
 } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { VnCard } from '../components/VnCard';
 import { SafeImage } from '../components/SafeImage';
@@ -138,6 +140,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
   const [mode, setMode] = useState<SearchMode>('vn');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [sort, setSort] = useState<SortOption>('rating');
   const [sortExplicit, setSortExplicit] = useState(false);
   const [platform, setPlatform] = useState<string | null>(null);
@@ -173,16 +176,18 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const [tagResults, setTagResults] = useState<Tag[]>([]);
   const [loadingTags, setLoadingTags] = useState(false);
 
-  const [vns, setVns] = useState<VN[]>([]);
-  const [characters, setCharacters] = useState<Character[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-
-  const searchAbortRef = useRef<AbortController | null>(null);
+  // Debounce free-text input before triggering cached TanStack Query requests
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 360);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   // React to navigation params (e.g. tapping a tag, platform, language, or developer from DetailsScreen)
   useEffect(() => {
@@ -199,8 +204,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     if (!hasIncomingFilter) return;
 
     // Reset stale filters so cross-navigation lands on a clean scoped query
+    const nextQuery = params.initialQuery ?? '';
     setMode('vn');
-    setQuery(params.initialQuery ?? '');
+    setQuery(nextQuery);
+    setDebouncedQuery(nextQuery.trim());
     setSelectedTag(
       params.initialTagId
         ? {
@@ -255,125 +262,103 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   ]);
 
   const hasActiveSearch =
-    query.trim().length > 0 || (mode === 'vn' && activeFilterCount > 0);
+    debouncedQuery.length > 0 || (mode === 'vn' && activeFilterCount > 0);
 
-  const runSearch = useCallback(
-    async (pageNum: number) => {
-      if (!hasActiveSearch) {
-        searchAbortRef.current?.abort();
-        setVns([]);
-        setCharacters([]);
-        setHasMore(false);
-        setError(null);
-        setLoadMoreError(null);
-        setLoading(false);
-        setLoadingMore(false);
-        return;
-      }
+  const effectiveSort: SortOption =
+    !sortExplicit && debouncedQuery.length > 0 && activeFilterCount === 0
+      ? 'searchrank'
+      : sort;
 
-      if (pageNum === 1) {
-        searchAbortRef.current?.abort();
-      }
-      const controller = new AbortController();
-      if (pageNum === 1) {
-        searchAbortRef.current = controller;
-      }
-
-      try {
-        if (pageNum === 1) {
-          setLoading(true);
-          setError(null);
-        } else {
-          setLoadingMore(true);
-        }
-        setLoadMoreError(null);
-
-        if (mode === 'vn') {
-          const effectiveSort =
-            !sortExplicit && query.trim().length > 0 && activeFilterCount === 0
-              ? 'searchrank'
-              : sort;
-
-          const data = await searchVNsAdvanced({
-            query,
-            sort: effectiveSort,
-            page: pageNum,
-            platform,
-            language,
-            length,
-            tagId: selectedTag?.id || null,
-            producerId: selectedProducer?.id || null,
-            devStatus,
-            signal: controller.signal,
-          });
-          if (controller.signal.aborted) return;
-
-          if (pageNum === 1) {
-            setVns(data.results);
-          } else {
-            setVns((prev) => {
-              const seen = new Set(prev.map((v) => v.id));
-              return [...prev, ...data.results.filter((v) => !seen.has(v.id))];
-            });
-          }
-          setHasMore(Boolean(data.more));
-        } else {
-          const data = await searchCharacters(query, pageNum, controller.signal);
-          if (controller.signal.aborted) return;
-
-          if (pageNum === 1) {
-            setCharacters(data.results);
-          } else {
-            setCharacters((prev) => {
-              const seen = new Set(prev.map((c) => c.id));
-              return [...prev, ...data.results.filter((c) => !seen.has(c.id))];
-            });
-          }
-          setHasMore(Boolean(data.more));
-        }
-
-        setPage(pageNum);
-      } catch (err: unknown) {
-        if (controller.signal.aborted) return;
-        const message = err instanceof Error ? err.message : 'Search failed';
-        if (pageNum === 1) {
-          setError(message);
-        } else {
-          setLoadMoreError(message);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          setLoadingMore(false);
-        }
-      }
-    },
-    [
-      hasActiveSearch,
-      mode,
-      query,
-      sort,
-      sortExplicit,
-      activeFilterCount,
+  const vnSearchParams = useMemo(
+    () => ({
+      query: debouncedQuery,
+      sort: effectiveSort,
       platform,
       language,
       length,
-      selectedTag,
-      selectedProducer,
+      tagId: selectedTag?.id || null,
+      producerId: selectedProducer?.id || null,
+      devStatus,
+    }),
+    [
+      debouncedQuery,
+      effectiveSort,
+      platform,
+      language,
+      length,
+      selectedTag?.id,
+      selectedProducer?.id,
       devStatus,
     ]
   );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      runSearch(1);
-    }, 380);
+  const vnSearchQuery = useInfiniteQuery({
+    queryKey: queryKeys.vnSearch(vnSearchParams),
+    enabled: mode === 'vn' && hasActiveSearch,
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      searchVNsAdvanced({
+        ...vnSearchParams,
+        page: pageParam,
+        signal,
+      }),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
 
-    return () => {
-      clearTimeout(timer);
-      searchAbortRef.current?.abort();
-    };
-  }, [runSearch]);
+  const charSearchQuery = useInfiniteQuery({
+    queryKey: queryKeys.characterSearch(debouncedQuery),
+    enabled: mode === 'character' && debouncedQuery.length > 0,
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      searchCharacters(debouncedQuery, pageParam, signal),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
+
+  const vns = useMemo(() => {
+    const seen = new Set<string>();
+    const list: VN[] = [];
+    for (const page of vnSearchQuery.data?.pages ?? []) {
+      for (const item of page.results) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
+        }
+      }
+    }
+    return list;
+  }, [vnSearchQuery.data]);
+
+  const characters = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Character[] = [];
+    for (const page of charSearchQuery.data?.pages ?? []) {
+      for (const item of page.results) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
+        }
+      }
+    }
+    return list;
+  }, [charSearchQuery.data]);
+
+  const activeQuery = mode === 'vn' ? vnSearchQuery : charSearchQuery;
+  const activeCount = mode === 'vn' ? vns.length : characters.length;
+  const loading = activeQuery.isPending && activeCount === 0;
+  const loadingMore = activeQuery.isFetchingNextPage;
+  const error =
+    activeQuery.isError && activeCount === 0
+      ? activeQuery.error instanceof Error
+        ? activeQuery.error.message
+        : 'Search failed'
+      : null;
+  const loadMoreError = activeQuery.isFetchNextPageError
+    ? activeQuery.error instanceof Error
+      ? activeQuery.error.message
+      : 'Failed to load more results'
+    : null;
 
   // Tag live search inside filter modal with AbortController
   useEffect(() => {
@@ -458,6 +443,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const applyPreset = (preset: (typeof DISCOVERY_PRESETS)[number]) => {
     setMode('vn');
     setQuery('');
+    setDebouncedQuery('');
     setPlatform(preset.apply.platform ?? null);
     setLanguage(preset.apply.language ?? null);
     setLength(preset.apply.length ?? null);
@@ -475,11 +461,31 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     }
   }, [query, addRecentSearch]);
 
-  const loadMore = () => {
-    if (!loadingMore && !loading && hasMore && !loadMoreError) {
-      runSearch(page + 1);
+  const loadMore = useCallback(() => {
+    if (
+      !activeQuery.isFetchingNextPage &&
+      !activeQuery.isPending &&
+      activeQuery.hasNextPage &&
+      !activeQuery.isFetchNextPageError
+    ) {
+      activeQuery.fetchNextPage();
     }
-  };
+  }, [activeQuery]);
+
+  const handleOpenVn = useCallback(
+    (vn: VN) => {
+      commitRecentSearch();
+      navigation.navigate('Details', { vn, vnId: vn.id });
+    },
+    [commitRecentSearch, navigation]
+  );
+
+  const renderVnItem = useCallback(
+    ({ item, index }: { item: VN; index: number }) => (
+      <VnCard vn={item} index={index} onPressVn={handleOpenVn} />
+    ),
+    [handleOpenVn]
+  );
 
   const renderDiscoveryEmptyState = () => (
     <ScrollView
@@ -760,7 +766,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           </Text>
           <TouchableOpacity
             style={styles.emptyResetBtn}
-            onPress={() => runSearch(1)}
+            onPress={() => activeQuery.refetch()}
             accessibilityRole="button"
             accessibilityLabel="Retry search"
           >
@@ -796,6 +802,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             keyboardShouldPersistTaps="handled"
             onEndReached={loadMore}
             onEndReachedThreshold={0.45}
+            initialNumToRender={8}
+            maxToRenderPerBatch={10}
+            windowSize={7}
             ListFooterComponent={
               loadingMore ? (
                 <View style={styles.footerLoader}>
@@ -806,7 +815,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                   <Text style={styles.errorText}>{loadMoreError}</Text>
                   <TouchableOpacity
                     style={styles.emptyResetBtn}
-                    onPress={() => runSearch(page + 1)}
+                    onPress={() => activeQuery.fetchNextPage()}
                   >
                     <Text style={styles.emptyResetText}>Retry</Text>
                   </TouchableOpacity>
@@ -815,16 +824,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 <View style={{ height: spacing.lg }} />
               )
             }
-            renderItem={({ item, index }) => (
-              <VnCard
-                vn={item}
-                index={index}
-                onPress={() => {
-                  commitRecentSearch();
-                  navigation.navigate('Details', { vn: item, vnId: item.id });
-                }}
-              />
-            )}
+            renderItem={renderVnItem}
           />
         )
       ) : characters.length === 0 ? (
@@ -845,6 +845,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           keyboardShouldPersistTaps="handled"
           onEndReached={loadMore}
           onEndReachedThreshold={0.45}
+          initialNumToRender={10}
+          maxToRenderPerBatch={12}
+          windowSize={7}
           ListFooterComponent={
             loadingMore ? (
               <View style={styles.footerLoader}>
@@ -855,7 +858,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 <Text style={styles.errorText}>{loadMoreError}</Text>
                 <TouchableOpacity
                   style={styles.emptyResetBtn}
-                  onPress={() => runSearch(page + 1)}
+                  onPress={() => activeQuery.fetchNextPage()}
                 >
                   <Text style={styles.emptyResetText}>Retry</Text>
                 </TouchableOpacity>

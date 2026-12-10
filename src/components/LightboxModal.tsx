@@ -3,11 +3,11 @@ import {
   Modal,
   View,
   Text,
-  Image,
   StyleSheet,
   TouchableOpacity,
   useWindowDimensions,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, ChevronRight, Eye, X } from 'lucide-react-native';
 import { VNImage } from '../api/vndb';
@@ -95,7 +95,10 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           <Image
             source={{ uri: current.url }}
             style={{ width: width - spacing.md * 2, height: height * 0.68 }}
-            resizeMode="contain"
+            contentFit="contain"
+            cachePolicy="memory-disk"
+            recyclingKey={current.url}
+            transition={150}
             blurRadius={shouldBlur ? 26 : 0}
           />
           {shouldBlur && (

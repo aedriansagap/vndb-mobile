@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
@@ -39,7 +40,6 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   Character,
   ExtLink,
-  Quote,
   Release,
   VNDetail,
   deleteUserListEntry,
@@ -50,6 +50,7 @@ import {
   fetchVNReleases,
   updateUserList,
 } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { RootStackParamList } from '../navigation/types';
 import { FadeInView } from '../components/animations/FadeInView';
 import { ScaleButton } from '../components/animations/ScaleButton';
@@ -102,6 +103,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   navigation,
 }) => {
   const insets = useSafeAreaInsets();
+  const qc = useQueryClient();
   const { defaultSpoilerLevel, blurNsfw } = usePreferences();
   const {
     token: authToken,
@@ -114,36 +116,23 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const initialVn = route.params.vn;
   const vnId = route.params.vnId || initialVn?.id || '';
 
-  const [detail, setDetail] = useState<VNDetail | null>(
-    initialVn ? { ...initialVn } : null
-  );
-  const [loadingDetail, setLoadingDetail] = useState(true);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [reloadTick, setReloadTick] = useState(0);
   const [activeTab, setActiveTab] = useState<DetailTab>('Overview');
 
-  const [characters, setCharacters] = useState<Character[]>([]);
-  const [loadingChars, setLoadingChars] = useState(true);
-  const [charPage, setCharPage] = useState(1);
-  const [hasMoreChars, setHasMoreChars] = useState(false);
-  const [loadingMoreChars, setLoadingMoreChars] = useState(false);
   const [charRoleFilter, setCharRoleFilter] = useState<string>('all');
   const [charSpoilerLevel, setCharSpoilerLevel] =
     useState<SpoilerLevel>(defaultSpoilerLevel);
 
-  const [releases, setReleases] = useState<Release[]>([]);
-  const [loadingReleases, setLoadingReleases] = useState(true);
   const [releaseFilter, setReleaseFilter] = useState<
     'all' | 'official' | 'en' | 'patch'
   >('all');
-
-  const [quotes, setQuotes] = useState<Quote[]>([]);
 
   const [tagSpoilerLevel, setTagSpoilerLevel] =
     useState<SpoilerLevel>(defaultSpoilerLevel);
   const [tagCategory, setTagCategory] = useState<'all' | 'cont' | 'tech' | 'ero'>(
     'all'
   );
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [showAllVa, setShowAllVa] = useState(false);
 
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const [aliasesExpanded, setAliasesExpanded] = useState(false);
@@ -168,87 +157,66 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     };
   }, []);
 
-  // Reset per-VN state whenever vnId changes
+  // Reset UI-only state when vnId changes
   useEffect(() => {
-    setDetail(initialVn ? { ...initialVn } : null);
-    setDetailError(null);
     setActiveTab('Overview');
-    setCharacters([]);
-    setCharPage(1);
-    setHasMoreChars(false);
-    setReleases([]);
-    setQuotes([]);
     setSynopsisExpanded(false);
     setAliasesExpanded(false);
+    setShowAllTags(false);
+    setShowAllVa(false);
     setInUserList(false);
     setUserVote(null);
     setUserLabels([]);
     setUserNotes('');
     setSavedNotes('');
-  }, [vnId, initialVn]);
+  }, [vnId]);
+
+  // 1. Core VN detail query (cached per vnId)
+  const detailQuery = useQuery({
+    queryKey: queryKeys.vnDetail(vnId),
+    enabled: Boolean(vnId),
+    queryFn: ({ signal }) => fetchVNDetails(vnId, signal),
+  });
+
+  // 2. Community quotes (lightweight, cached)
+  const quotesQuery = useQuery({
+    queryKey: queryKeys.vnQuotes(vnId),
+    enabled: Boolean(vnId),
+    queryFn: ({ signal }) => fetchVNQuotes(vnId, signal),
+  });
+
+  // 3. Characters — lazy-loaded when user visits Cast tab (cuts initial mount calls!)
+  const charsQuery = useInfiniteQuery({
+    queryKey: queryKeys.vnCharacters(vnId),
+    enabled: Boolean(vnId) && activeTab === 'Characters',
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchVNCharacters(vnId, pageParam, signal),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
+
+  // 4. Releases — lazy-loaded with full pagination when user visits Releases tab
+  const releasesQuery = useInfiniteQuery({
+    queryKey: queryKeys.vnReleases(vnId),
+    enabled: Boolean(vnId) && activeTab === 'Releases',
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchVNReleases(vnId, pageParam, signal),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
+
+  // 5. User list entry for this VN (reactive to AuthContext)
+  const userEntryQuery = useQuery({
+    queryKey: queryKeys.userListEntry(authInfo?.id || '', vnId),
+    enabled: Boolean(vnId && authToken && authInfo?.id),
+    queryFn: ({ signal }) =>
+      fetchUserListEntry(authToken!, authInfo!.id, vnId, signal),
+  });
 
   useEffect(() => {
-    if (!vnId) return;
-
-    const controller = new AbortController();
-    setLoadingDetail(true);
-    setDetailError(null);
-    setLoadingChars(true);
-    setLoadingReleases(true);
-
-    // 1. Full VN details
-    fetchVNDetails(vnId, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted && res) setDetail(res);
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setDetailError(
-          err instanceof Error ? err.message : 'Failed to load visual novel details'
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingDetail(false);
-      });
-
-    // 2. Characters
-    fetchVNCharacters(vnId, 1, controller.signal)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setCharacters(data.results);
-        setHasMoreChars(Boolean(data.more));
-        setCharPage(1);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingChars(false);
-      });
-
-    // 3. Releases
-    fetchVNReleases(vnId, 1, controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setReleases(data.results);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingReleases(false);
-      });
-
-    // 4. Community Quotes
-    fetchVNQuotes(vnId, controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setQuotes(data.results);
-      })
-      .catch(() => {});
-
-    return () => {
-      controller.abort();
-    };
-  }, [vnId, reloadTick]);
-
-  // Reactive user list entry load — automatically syncs if user logs in via ProfileTab
-  useEffect(() => {
-    if (!vnId || !authToken || !authInfo?.id) {
+    if (!authToken || !authInfo?.id) {
       setInUserList(false);
       setUserVote(null);
       setUserLabels([]);
@@ -256,32 +224,79 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       setSavedNotes('');
       return;
     }
+    if (!userEntryQuery.data) return;
 
-    const controller = new AbortController();
-    fetchUserListEntry(authToken, authInfo.id, vnId, controller.signal)
-      .then((listData) => {
-        if (controller.signal.aborted) return;
-        if (listData.results && listData.results.length > 0) {
-          const entry = listData.results[0];
-          setInUserList(true);
-          setUserVote(entry.vote ?? null);
-          setUserLabels(entry.labels ? entry.labels.map((l) => l.id) : []);
-          setUserNotes(entry.notes || '');
-          setSavedNotes(entry.notes || '');
-        } else {
-          setInUserList(false);
-          setUserVote(null);
-          setUserLabels([]);
-          setUserNotes('');
-          setSavedNotes('');
+    const entry = userEntryQuery.data.results?.[0];
+    if (entry) {
+      setInUserList(true);
+      setUserVote(entry.vote ?? null);
+      setUserLabels(entry.labels ? entry.labels.map((l) => l.id) : []);
+      setUserNotes(entry.notes || '');
+      setSavedNotes(entry.notes || '');
+    } else {
+      setInUserList(false);
+      setUserVote(null);
+      setUserLabels([]);
+      setUserNotes('');
+      setSavedNotes('');
+    }
+  }, [authToken, authInfo?.id, userEntryQuery.data]);
+
+  const detail: VNDetail | null = detailQuery.data ?? (initialVn ? { ...initialVn } : null);
+  const loadingDetail = detailQuery.isPending;
+  const detailError = detailQuery.isError
+    ? detailQuery.error instanceof Error
+      ? detailQuery.error.message
+      : 'Failed to load visual novel details'
+    : null;
+
+  const quotes = quotesQuery.data?.results ?? [];
+
+  const characters = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Character[] = [];
+    for (const page of charsQuery.data?.pages ?? []) {
+      for (const c of page.results) {
+        if (!seen.has(c.id)) {
+          seen.add(c.id);
+          list.push(c);
         }
-      })
-      .catch(() => {});
+      }
+    }
+    return list;
+  }, [charsQuery.data]);
 
-    return () => {
-      controller.abort();
-    };
-  }, [vnId, authToken, authInfo?.id]);
+  const releases = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Release[] = [];
+    for (const page of releasesQuery.data?.pages ?? []) {
+      for (const r of page.results) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          list.push(r);
+        }
+      }
+    }
+    return list;
+  }, [releasesQuery.data]);
+
+  const loadingChars = charsQuery.isPending && characters.length === 0;
+  const hasMoreChars = Boolean(charsQuery.hasNextPage);
+  const loadingMoreChars = charsQuery.isFetchingNextPage;
+  const charsError = charsQuery.isError && characters.length === 0
+    ? charsQuery.error instanceof Error
+      ? charsQuery.error.message
+      : 'Failed to load characters'
+    : null;
+
+  const loadingReleases = releasesQuery.isPending && releases.length === 0;
+  const hasMoreReleases = Boolean(releasesQuery.hasNextPage);
+  const loadingMoreReleases = releasesQuery.isFetchingNextPage;
+  const releasesError = releasesQuery.isError && releases.length === 0
+    ? releasesQuery.error instanceof Error
+      ? releasesQuery.error.message
+      : 'Failed to load releases'
+    : null;
 
   const showTempFeedback = useCallback((msg: string) => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -303,22 +318,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     [navigation, vnId]
   );
 
-  const handleLoadMoreChars = async () => {
-    if (loadingMoreChars || !hasMoreChars || !vnId) return;
-    try {
-      setLoadingMoreChars(true);
-      const nextPage = charPage + 1;
-      const data = await fetchVNCharacters(vnId, nextPage);
-      setCharacters((prev) => {
-        const seen = new Set(prev.map((c) => c.id));
-        return [...prev, ...data.results.filter((c) => !seen.has(c.id))];
-      });
-      setHasMoreChars(Boolean(data.more));
-      setCharPage(nextPage);
-    } catch {
-      // Ignore pagination failure
-    } finally {
-      setLoadingMoreChars(false);
+  const handleLoadMoreChars = () => {
+    if (!loadingMoreChars && hasMoreChars) {
+      charsQuery.fetchNextPage();
+    }
+  };
+
+  const handleLoadMoreReleases = () => {
+    if (!loadingMoreReleases && hasMoreReleases) {
+      releasesQuery.fetchNextPage();
     }
   };
 
@@ -336,6 +344,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     if (!vnId) return;
     Linking.openURL(`https://vndb.org/${vnId}`).catch(() => {});
   };
+
+  const invalidateUserListCaches = useCallback(() => {
+    qc.invalidateQueries({ queryKey: ['userList'] });
+    if (authInfo?.id) {
+      qc.invalidateQueries({
+        queryKey: queryKeys.userListEntry(authInfo.id, vnId),
+      });
+    }
+  }, [qc, authInfo?.id, vnId]);
 
   const handleUpdateList = async (
     vote?: number | null,
@@ -385,6 +402,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       setUserLabels(newLabels);
       bumpListRevision();
       refreshLabels();
+      invalidateUserListCaches();
       showTempFeedback('List updated');
     } catch {
       showTempFeedback('Update failed — check listwrite permission');
@@ -402,6 +420,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       setInUserList(true);
       setSavedNotes(cleaned);
       bumpListRevision();
+      invalidateUserListCaches();
       showTempFeedback('Notes saved');
     } catch {
       showTempFeedback('Failed to save notes');
@@ -422,6 +441,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       setSavedNotes('');
       bumpListRevision();
       refreshLabels();
+      invalidateUserListCaches();
       showTempFeedback('Removed from list');
     } catch {
       showTempFeedback('Failed to remove entry');
@@ -1059,19 +1079,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           color={colors.primary}
           style={{ marginTop: spacing.lg }}
         />
+      ) : charsError ? (
+        <View style={styles.errorCard}>
+          <Text style={styles.errorText}>{charsError}</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => charsQuery.refetch()}
+          >
+            <RefreshCw color={colors.text} size={14} />
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
       ) : processedCharacters.length === 0 ? (
         <Text style={styles.emptyText}>No characters match these filters.</Text>
       ) : (
         <View style={styles.charGrid}>
-          {processedCharacters.map(({ char, roleMeta, spoiler }, index) => {
+          {processedCharacters.map(({ char, roleMeta, spoiler }) => {
             const vas = vaByCharId[char.id] || [];
             return (
-              <FadeInView
-                key={char.id}
-                delay={Math.min((index % 12) * 25, 250)}
-                slideUpOffset={8}
-                style={styles.charCardWrap}
-              >
+              <View key={char.id} style={styles.charCardWrap}>
                 <ScaleButton
                   style={styles.charCard}
                   onPress={() =>
@@ -1118,7 +1144,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                     ) : null}
                   </View>
                 </ScaleButton>
-              </FadeInView>
+              </View>
             );
           })}
         </View>
@@ -1149,7 +1175,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       >
         {(
           [
-            { id: 'all', label: `All (${releases.length})` },
+            { id: 'all', label: `All (${releases.length}${hasMoreReleases ? '+' : ''})` },
             { id: 'official', label: 'Official' },
             { id: 'en', label: 'English' },
             { id: 'patch', label: 'Patches' },
@@ -1181,6 +1207,17 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           color={colors.primary}
           style={{ marginTop: spacing.lg }}
         />
+      ) : releasesError ? (
+        <View style={styles.errorCard}>
+          <Text style={styles.errorText}>{releasesError}</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => releasesQuery.refetch()}
+          >
+            <RefreshCw color={colors.text} size={14} />
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
       ) : filteredReleases.length === 0 ? (
         <Text style={styles.emptyText}>No releases match this filter.</Text>
       ) : (
@@ -1341,10 +1378,26 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           );
         })
       )}
+
+      {hasMoreReleases && !loadingReleases && (
+        <TouchableOpacity
+          style={styles.loadMoreBtn}
+          onPress={handleLoadMoreReleases}
+          disabled={loadingMoreReleases}
+        >
+          {loadingMoreReleases ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Text style={styles.loadMoreText}>Load More Releases</Text>
+          )}
+        </TouchableOpacity>
+      )}
     </View>
   );
 
-  const renderTags = () => (
+  const renderTags = () => {
+    const visibleTags = showAllTags ? filteredTags : filteredTags.slice(0, 60);
+    return (
     <View style={styles.tabContent}>
       <View style={styles.controlsBar}>
         <ScrollView
@@ -1418,53 +1471,71 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       ) : filteredTags.length === 0 ? (
         <Text style={styles.emptyText}>No tags match the selected filters.</Text>
       ) : (
-        <View style={styles.tagsWrap}>
-          {filteredTags.slice(0, 80).map((tag) => {
-            const catMeta = formatTagCategory(tag.category);
-            const pct = Math.min(100, Math.max(15, (tag.rating / 3) * 100));
-            return (
-              <ScaleButton
-                key={tag.id}
-                style={styles.tagPill}
-                onPress={() =>
-                  navigation.navigate('Main', {
-                    screen: 'SearchTab',
-                    params: {
-                      initialTagId: tag.id,
-                      initialTagName: tag.name || tag.id,
-                    },
-                  })
-                }
-              >
-                <View style={styles.tagTop}>
-                  <View
-                    style={[styles.tagDot, { backgroundColor: catMeta.color }]}
-                  />
-                  <Text style={styles.tagName}>{tag.name}</Text>
-                  <Text style={styles.tagScore}>{tag.rating.toFixed(1)}</Text>
-                  {tag.spoiler > 0 && (
-                    <Text style={styles.tagSpoilerMark}>
-                      {tag.spoiler === 2 ? '!!' : '!'}
-                    </Text>
-                  )}
-                </View>
-                <View style={styles.tagBarTrack}>
-                  <View
-                    style={[
-                      styles.tagBarFill,
-                      { width: `${pct}%`, backgroundColor: catMeta.color },
-                    ]}
-                  />
-                </View>
-              </ScaleButton>
-            );
-          })}
-        </View>
+        <>
+          <View style={styles.tagsWrap}>
+            {visibleTags.map((tag) => {
+              const catMeta = formatTagCategory(tag.category);
+              const pct = Math.min(100, Math.max(15, (tag.rating / 3) * 100));
+              return (
+                <ScaleButton
+                  key={tag.id}
+                  style={styles.tagPill}
+                  onPress={() =>
+                    navigation.navigate('Main', {
+                      screen: 'SearchTab',
+                      params: {
+                        initialTagId: tag.id,
+                        initialTagName: tag.name || tag.id,
+                      },
+                    })
+                  }
+                >
+                  <View style={styles.tagTop}>
+                    <View
+                      style={[styles.tagDot, { backgroundColor: catMeta.color }]}
+                    />
+                    <Text style={styles.tagName}>{tag.name}</Text>
+                    <Text style={styles.tagScore}>{tag.rating.toFixed(1)}</Text>
+                    {tag.spoiler > 0 && (
+                      <Text style={styles.tagSpoilerMark}>
+                        {tag.spoiler === 2 ? '!!' : '!'}
+                      </Text>
+                    )}
+                  </View>
+                  <View style={styles.tagBarTrack}>
+                    <View
+                      style={[
+                        styles.tagBarFill,
+                        { width: `${pct}%`, backgroundColor: catMeta.color },
+                      ]}
+                    />
+                  </View>
+                </ScaleButton>
+              );
+            })}
+          </View>
+          {filteredTags.length > 60 && (
+            <TouchableOpacity
+              style={styles.loadMoreBtn}
+              onPress={() => setShowAllTags((prev) => !prev)}
+            >
+              <Text style={styles.loadMoreText}>
+                {showAllTags
+                  ? 'Show Fewer Tags'
+                  : `Show All ${filteredTags.length} Tags`}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </>
       )}
     </View>
-  );
+    );
+  };
 
-  const renderStaff = () => (
+  const renderStaff = () => {
+    const allVa = detail?.va || [];
+    const visibleVa = showAllVa ? allVa : allVa.slice(0, 40);
+    return (
     <View style={styles.tabContent}>
       {loadingDetail ? (
         <ActivityIndicator
@@ -1472,7 +1543,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           color={colors.primary}
           style={{ marginTop: spacing.lg }}
         />
-      ) : groupedStaff.length === 0 && (detail?.va?.length || 0) === 0 ? (
+      ) : groupedStaff.length === 0 && allVa.length === 0 ? (
         <Text style={styles.emptyText}>No staff credits listed.</Text>
       ) : (
         <>
@@ -1507,18 +1578,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             </View>
           ))}
 
-          {detail?.va && detail.va.length > 0 && (
+          {allVa.length > 0 && (
             <View style={styles.staffGroup}>
               <Text style={styles.staffRoleTitle}>
-                Voice Cast ({detail.va.length})
+                Voice Cast ({allVa.length})
               </Text>
               <View style={styles.card}>
-                {detail.va.slice(0, 40).map((entry, idx) => (
+                {visibleVa.map((entry, idx) => (
                   <TouchableOpacity
                     key={`${entry.character.id}-${entry.staff.id}-${idx}`}
                     style={[
                       styles.staffRow,
-                      idx === Math.min(detail.va!.length, 40) - 1 && {
+                      idx === visibleVa.length - 1 && {
                         borderBottomWidth: 0,
                       },
                     ]}
@@ -1554,12 +1625,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   </TouchableOpacity>
                 ))}
               </View>
+              {allVa.length > 40 && (
+                <TouchableOpacity
+                  style={styles.loadMoreBtn}
+                  onPress={() => setShowAllVa((prev) => !prev)}
+                >
+                  <Text style={styles.loadMoreText}>
+                    {showAllVa
+                      ? 'Show Fewer Voice Actors'
+                      : `Show All ${allVa.length} Voice Actors`}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
         </>
       )}
     </View>
-  );
+    );
+  };
 
   const renderRelated = () => (
     <View style={styles.tabContent}>
@@ -1726,7 +1810,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             </Text>
             <TouchableOpacity
               style={styles.retryBtn}
-              onPress={() => setReloadTick((t) => t + 1)}
+              onPress={() => detailQuery.refetch()}
               accessibilityRole="button"
               accessibilityLabel="Retry loading visual novel"
             >

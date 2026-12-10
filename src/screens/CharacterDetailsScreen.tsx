@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
@@ -29,7 +30,8 @@ import {
   User as UserIcon,
 } from 'lucide-react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Character, fetchCharacterDetails } from '../api/vndb';
+import { fetchCharacterDetails } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { RootStackParamList } from '../navigation/types';
 import { SafeImage } from '../components/SafeImage';
 import { VndbText } from '../components/VndbText';
@@ -64,46 +66,27 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
   const charId = route.params.characterId || initialChar?.id || '';
   const voiceActors = route.params.voiceActors || [];
 
-  const [character, setCharacter] = useState<Character | null>(
-    initialChar || null
-  );
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [reloadTick, setReloadTick] = useState(0);
   const [spoilerLevel, setSpoilerLevel] =
     useState<SpoilerLevel>(defaultSpoilerLevel);
 
-  useEffect(() => {
-    setCharacter(initialChar || null);
-    setError(null);
-  }, [charId, initialChar]);
+  const charQuery = useQuery({
+    queryKey: queryKeys.characterDetail(charId),
+    enabled: Boolean(charId),
+    queryFn: ({ signal }) => fetchCharacterDetails(charId, signal),
+  });
 
-  useEffect(() => {
-    if (!charId) return;
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
+  const character = charQuery.data ?? initialChar ?? null;
+  const loading = charQuery.isPending;
+  const error =
+    charQuery.isError
+      ? charQuery.error instanceof Error
+        ? charQuery.error.message
+        : 'Failed to load character details'
+      : null;
 
-    fetchCharacterDetails(charId, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted && res) {
-          setCharacter(res);
-        }
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(
-          err instanceof Error ? err.message : 'Failed to load character details'
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-
-    return () => {
-      controller.abort();
-    };
-  }, [charId, reloadTick]);
+  const handleRetry = useCallback(() => {
+    charQuery.refetch();
+  }, [charQuery]);
 
   const handleVndbLink = useCallback(
     (target: { type: 'vn' | 'character'; id: string }) => {
@@ -317,7 +300,7 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
               </Text>
               <TouchableOpacity
                 style={styles.retryBtn}
-                onPress={() => setReloadTick((t) => t + 1)}
+                onPress={handleRetry}
                 accessibilityRole="button"
                 accessibilityLabel="Retry loading character"
               >

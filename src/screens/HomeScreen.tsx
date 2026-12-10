@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
   Award,
   Calendar,
@@ -30,19 +31,17 @@ import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   DiscoverCategory,
-  Quote,
   VN,
-  VndbStats,
   fetchRandomQuote,
   fetchVNsByCategory,
   fetchVndbStats,
 } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { VnCard } from '../components/VnCard';
 import { SafeImage } from '../components/SafeImage';
 import { stripBBCodePreview } from '../components/VndbText';
 import { ScaleButton } from '../components/animations/ScaleButton';
-import { FadeInView } from '../components/animations/FadeInView';
 import { VnGridSkeleton } from '../components/SkeletonLoader';
 import { usePreferences } from '../context/PreferencesContext';
 import {
@@ -72,155 +71,110 @@ const CATEGORIES: {
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const { blurNsfw, toggleBlurNsfw } = usePreferences();
-
   const [category, setCategory] = useState<DiscoverCategory>('top_rated');
-  const [vns, setVns] = useState<VN[]>([]);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
-  const [stats, setStats] = useState<VndbStats | null>(null);
-  const [quote, setQuote] = useState<Quote | null>(null);
-  const [loadingQuote, setLoadingQuote] = useState(false);
+  const categoryQuery = useInfiniteQuery({
+    queryKey: queryKeys.vnCategory(category),
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchVNsByCategory(category, pageParam, 21, signal),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
 
-  const categoryAbortRef = useRef<AbortController | null>(null);
-  const quoteAbortRef = useRef<AbortController | null>(null);
+  const statsQuery = useQuery({
+    queryKey: queryKeys.vnStats(),
+    queryFn: ({ signal }) => fetchVndbStats(signal),
+    staleTime: 15 * 60 * 1000,
+  });
 
-  const loadCategoryData = useCallback(
-    async (
-      targetCategory: DiscoverCategory,
-      pageNum: number,
-      isRefresh = false
-    ) => {
-      if (pageNum === 1) {
-        categoryAbortRef.current?.abort();
-      }
-      const controller = new AbortController();
-      if (pageNum === 1) {
-        categoryAbortRef.current = controller;
-      }
+  const quoteQuery = useQuery({
+    queryKey: queryKeys.randomQuote(),
+    queryFn: ({ signal }) => fetchRandomQuote(signal),
+    staleTime: Infinity,
+  });
 
-      try {
-        if (pageNum === 1 && !isRefresh) {
-          setLoading(true);
-          setError(null);
-        } else if (pageNum > 1) {
-          setLoadingMore(true);
-        }
-        setLoadMoreError(null);
-
-        const data = await fetchVNsByCategory(
-          targetCategory,
-          pageNum,
-          21,
-          controller.signal
-        );
-        if (controller.signal.aborted) return;
-
-        if (pageNum === 1) {
-          setVns(data.results);
-          setError(null);
-        } else {
-          setVns((prev) => {
-            const seen = new Set(prev.map((v) => v.id));
-            const unique = data.results.filter((v) => !seen.has(v.id));
-            return [...prev, ...unique];
-          });
-        }
-
-        setHasMore(Boolean(data.more));
-        setPage(pageNum);
-      } catch (err: unknown) {
-        if (controller.signal.aborted) return;
-        const message =
-          err instanceof Error ? err.message : 'Failed to fetch visual novels';
-        if (pageNum === 1) {
-          setError(message);
-        } else {
-          setLoadMoreError(message);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          setRefreshing(false);
-          setLoadingMore(false);
+  const vns = useMemo(() => {
+    const seen = new Set<string>();
+    const list: VN[] = [];
+    for (const page of categoryQuery.data?.pages ?? []) {
+      for (const item of page.results) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
         }
       }
+    }
+    return list;
+  }, [categoryQuery.data]);
+
+  const stats = statsQuery.data ?? null;
+  const quote = quoteQuery.data ?? null;
+  const loading = categoryQuery.isPending && vns.length === 0;
+  const loadingMore = categoryQuery.isFetchingNextPage;
+  const error =
+    categoryQuery.isError && vns.length === 0
+      ? categoryQuery.error instanceof Error
+        ? categoryQuery.error.message
+        : 'Failed to fetch visual novels'
+      : null;
+  const loadMoreError =
+    categoryQuery.isFetchNextPageError
+      ? categoryQuery.error instanceof Error
+        ? categoryQuery.error.message
+        : 'Failed to load more titles'
+      : null;
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([categoryQuery.refetch(), quoteQuery.refetch()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [categoryQuery, quoteQuery]);
+
+  const loadMore = useCallback(() => {
+    if (
+      !categoryQuery.isFetchingNextPage &&
+      !categoryQuery.isPending &&
+      categoryQuery.hasNextPage &&
+      !categoryQuery.isFetchNextPageError
+    ) {
+      categoryQuery.fetchNextPage();
+    }
+  }, [categoryQuery]);
+
+  const handleOpenVn = useCallback(
+    (vn: VN) => {
+      navigation.navigate('Details', { vn, vnId: vn.id });
     },
-    []
+    [navigation]
   );
 
-  const loadQuote = useCallback(async () => {
-    quoteAbortRef.current?.abort();
-    const controller = new AbortController();
-    quoteAbortRef.current = controller;
-    try {
-      setLoadingQuote(true);
-      const q = await fetchRandomQuote(controller.signal);
-      if (!controller.signal.aborted && q) setQuote(q);
-    } catch {
-      // Non-critical widget
-    } finally {
-      if (!controller.signal.aborted) setLoadingQuote(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadCategoryData(category, 1);
-    return () => {
-      categoryAbortRef.current?.abort();
-    };
-  }, [category, loadCategoryData]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchVndbStats(controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setStats(res);
-      })
-      .catch(() => {});
-    loadQuote();
-    return () => {
-      controller.abort();
-      quoteAbortRef.current?.abort();
-    };
-  }, [loadQuote]);
-
-  const handleRefresh = () => {
-    setRefreshing(true);
-    loadCategoryData(category, 1, true);
-    loadQuote();
-  };
-
-  const loadMore = () => {
-    if (!loadingMore && !loading && hasMore && !loadMoreError) {
-      loadCategoryData(category, page + 1);
-    }
-  };
+  const renderVnItem = useCallback(
+    ({ item, index }: { item: VN; index: number }) => (
+      <VnCard vn={item} index={index} onPressVn={handleOpenVn} />
+    ),
+    [handleOpenVn]
+  );
 
   const featuredVn = vns.length > 0 ? vns[0] : null;
   const gridVns = vns.length > 1 ? vns.slice(1) : [];
   const activeMeta =
     CATEGORIES.find((c) => c.id === category) || CATEGORIES[0];
 
-  const renderListHeader = () => (
-    <View style={styles.listHeader}>
-      {/* Featured Spotlight Hero */}
-      {featuredVn && (
-        <FadeInView delay={0} duration={360} slideUpOffset={10}>
+  // Pass a memoized element (not an inline function) so FlatList does not remount the hero on updates
+  const listHeader = useMemo(
+    () => (
+      <View style={styles.listHeader}>
+        {/* Featured Spotlight Hero */}
+        {featuredVn && (
           <ScaleButton
             style={styles.heroCard}
             activeScale={0.98}
-            onPress={() =>
-              navigation.navigate('Details', {
-                vn: featuredVn,
-                vnId: featuredVn.id,
-              })
-            }
+            onPress={() => handleOpenVn(featuredVn)}
           >
             <SafeImage
               uri={featuredVn.image?.url}
@@ -230,6 +184,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               compactBadge
             />
             <LinearGradient
+              pointerEvents="none"
               colors={[
                 'rgba(9, 9, 15, 0.25)',
                 'rgba(9, 9, 15, 0.78)',
@@ -239,7 +194,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               style={styles.heroGradient}
             />
 
-            <View style={styles.heroTopRow}>
+            <View style={styles.heroTopRow} pointerEvents="none">
               <View style={styles.spotlightBadge}>
                 <Sparkles color={colors.primary} size={12} />
                 <Text style={styles.spotlightText}>{activeMeta.badge}</Text>
@@ -254,7 +209,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               ) : null}
             </View>
 
-            <View style={styles.heroBody}>
+            <View style={styles.heroBody} pointerEvents="none">
               <Text style={styles.heroTitle} numberOfLines={2}>
                 {featuredVn.title}
               </Text>
@@ -301,61 +256,73 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               </View>
             </View>
           </ScaleButton>
-        </FadeInView>
-      )}
+        )}
 
-      {/* Random Quote Banner */}
-      {quote && (
-        <View style={styles.quoteCard}>
-          <View style={styles.quoteHeader}>
-            <View style={styles.quoteLabelRow}>
-              <QuoteIcon color={colors.accent} size={13} />
-              <Text style={styles.quoteLabel}>VNDB Quote</Text>
+        {/* Random Quote Banner */}
+        {quote && (
+          <View style={styles.quoteCard}>
+            <View style={styles.quoteHeader}>
+              <View style={styles.quoteLabelRow}>
+                <QuoteIcon color={colors.accent} size={13} />
+                <Text style={styles.quoteLabel}>VNDB Quote</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => quoteQuery.refetch()}
+                style={styles.quoteRefreshBtn}
+                disabled={quoteQuery.isFetching}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Load another random quote"
+              >
+                <RefreshCw
+                  color={quoteQuery.isFetching ? colors.textSubtle : colors.textMuted}
+                  size={14}
+                />
+              </TouchableOpacity>
             </View>
+
             <TouchableOpacity
-              onPress={loadQuote}
-              style={styles.quoteRefreshBtn}
-              disabled={loadingQuote}
-              hitSlop={8}
+              activeOpacity={0.8}
+              onPress={() => {
+                if (quote.vn?.id) {
+                  navigation.navigate('Details', { vnId: quote.vn.id });
+                }
+              }}
             >
-              <RefreshCw
-                color={loadingQuote ? colors.textSubtle : colors.textMuted}
-                size={14}
-              />
+              <Text style={styles.quoteText} numberOfLines={3}>
+                “{quote.quote}”
+              </Text>
+              {quote.vn?.title ? (
+                <Text style={styles.quoteSource} numberOfLines={1}>
+                  — {quote.character?.name ? `${quote.character.name}, ` : ''}
+                  {quote.vn.title}
+                </Text>
+              ) : null}
             </TouchableOpacity>
           </View>
+        )}
 
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={() => {
-              if (quote.vn?.id) {
-                navigation.navigate('Details', { vnId: quote.vn.id });
-              }
-            }}
-          >
-            <Text style={styles.quoteText} numberOfLines={3}>
-              “{quote.quote}”
+        {/* Section Title */}
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Explore {activeMeta.label}</Text>
+          {stats ? (
+            <Text style={styles.statsPill}>
+              {formatCompactNumber(stats.vn)} VNs · {formatCompactNumber(stats.chars)} Chars
             </Text>
-            {quote.vn?.title ? (
-              <Text style={styles.quoteSource} numberOfLines={1}>
-                — {quote.character?.name ? `${quote.character.name}, ` : ''}
-                {quote.vn.title}
-              </Text>
-            ) : null}
-          </TouchableOpacity>
+          ) : null}
         </View>
-      )}
-
-      {/* Section Title */}
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Explore {activeMeta.label}</Text>
-        {stats ? (
-          <Text style={styles.statsPill}>
-            {formatCompactNumber(stats.vn)} VNs · {formatCompactNumber(stats.chars)} Chars
-          </Text>
-        ) : null}
       </View>
-    </View>
+    ),
+    [
+      featuredVn,
+      activeMeta.badge,
+      activeMeta.label,
+      quote,
+      quoteQuery,
+      stats,
+      handleOpenVn,
+      navigation,
+    ]
   );
 
   return (
@@ -375,6 +342,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
           style={[styles.sfwButton, blurNsfw && styles.sfwButtonActive]}
           onPress={toggleBlurNsfw}
           activeOpacity={0.8}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: blurNsfw }}
+          accessibilityLabel={
+            blurNsfw ? 'Safe Mode enabled, tap to disable' : 'Safe Mode disabled, tap to enable'
+          }
         >
           {blurNsfw ? (
             <Shield color={colors.success} size={15} />
@@ -432,14 +404,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
         <ScrollView showsVerticalScrollIndicator={false}>
           <VnGridSkeleton showHero />
         </ScrollView>
-      ) : error && vns.length === 0 ? (
+      ) : error ? (
         <View style={styles.centerContainer}>
           <AlertCircle color={colors.error} size={36} />
           <Text style={styles.errorTitle}>Unable to load visual novels</Text>
-          <Text style={styles.errorText}>{error}</Text>
+          <Text style={styles.errorText} selectable>
+            {error}
+          </Text>
           <TouchableOpacity
             style={styles.retryBtn}
-            onPress={() => loadCategoryData(category, 1)}
+            onPress={() => categoryQuery.refetch()}
           >
             <RefreshCw color="#FFF" size={16} />
             <Text style={styles.retryText}>Try Again</Text>
@@ -450,11 +424,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
           data={gridVns}
           keyExtractor={(item) => item.id}
           numColumns={2}
-          ListHeaderComponent={renderListHeader}
+          ListHeaderComponent={listHeader}
           contentContainerStyle={styles.listContainer}
           showsVerticalScrollIndicator={false}
           onEndReached={loadMore}
           onEndReachedThreshold={0.45}
+          initialNumToRender={8}
+          maxToRenderPerBatch={10}
+          windowSize={7}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -485,7 +462,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
                 <Text style={styles.footerText}>{loadMoreError}</Text>
                 <TouchableOpacity
                   style={styles.retryBtn}
-                  onPress={() => loadCategoryData(category, page + 1)}
+                  onPress={() => categoryQuery.fetchNextPage()}
                   accessibilityRole="button"
                   accessibilityLabel="Retry loading more titles"
                 >
@@ -497,15 +474,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               <View style={{ height: spacing.lg }} />
             )
           }
-          renderItem={({ item, index }) => (
-            <VnCard
-              vn={item}
-              index={index}
-              onPress={() =>
-                navigation.navigate('Details', { vn: item, vnId: item.id })
-              }
-            />
-          )}
+          renderItem={renderVnItem}
         />
       )}
     </SafeAreaView>

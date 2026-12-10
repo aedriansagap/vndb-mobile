@@ -2,14 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
-  Image,
   StyleSheet,
   TouchableOpacity,
   StyleProp,
   ViewStyle,
-  ImageStyle,
   ImageResizeMode,
 } from 'react-native';
+import { Image, ImageContentFit, ImageStyle } from 'expo-image';
 import { Eye, EyeOff, ImageOff } from 'lucide-react-native';
 import { usePreferences } from '../context/PreferencesContext';
 import { colors, borderRadius, spacing } from '../theme/colors';
@@ -28,6 +27,20 @@ interface SafeImageProps {
 
 export const isSensitiveImage = (sexual = 0, violence = 0): boolean =>
   sexual >= 1 || violence >= 1.5;
+
+function mapResizeMode(mode: ImageResizeMode): ImageContentFit {
+  switch (mode) {
+    case 'contain':
+      return 'contain';
+    case 'stretch':
+      return 'fill';
+    case 'center':
+      return 'none';
+    case 'cover':
+    default:
+      return 'cover';
+  }
+}
 
 const SafeImageInner: React.FC<SafeImageProps> = ({
   uri,
@@ -71,7 +84,10 @@ const SafeImageInner: React.FC<SafeImageProps> = ({
       <Image
         source={{ uri }}
         style={[styles.image, imageStyle]}
-        resizeMode={resizeMode}
+        contentFit={mapResizeMode(resizeMode)}
+        cachePolicy="memory-disk"
+        recyclingKey={uri}
+        transition={180}
         blurRadius={shouldBlur ? 22 : 0}
         onError={() => setLoadFailed(true)}
       />

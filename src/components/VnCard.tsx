@@ -1,8 +1,7 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Clock, Star } from 'lucide-react-native';
-import { FadeInView } from './animations/FadeInView';
 import { ScaleButton } from './animations/ScaleButton';
 import { SafeImage } from './SafeImage';
 import { VN } from '../api/vndb';
@@ -16,23 +15,27 @@ import { colors, spacing, borderRadius } from '../theme/colors';
 interface VnCardProps {
   vn: VN;
   index?: number;
-  onPress: () => void;
+  onPress?: () => void;
+  onPressVn?: (vn: VN) => void;
 }
 
-export const VnCard: React.FC<VnCardProps> = ({ vn, index = 0, onPress }) => {
+const VnCardInner: React.FC<VnCardProps> = ({ vn, onPress, onPressVn }) => {
   const ratingText = formatRatingShort(vn.rating);
   const year = formatReleaseYear(vn.released);
   const lengthBadge = formatLengthBadge(vn.length, vn.length_minutes);
   const devName = vn.developers?.[0]?.name;
 
+  const handlePress = useCallback(() => {
+    if (onPressVn) {
+      onPressVn(vn);
+    } else if (onPress) {
+      onPress();
+    }
+  }, [onPressVn, onPress, vn]);
+
   return (
-    <FadeInView
-      delay={Math.min((index % 10) * 35, 320)}
-      duration={360}
-      slideUpOffset={12}
-      style={styles.containerWrapper}
-    >
-      <ScaleButton style={styles.card} onPress={onPress}>
+    <View style={styles.containerWrapper}>
+      <ScaleButton style={styles.card} onPress={handlePress}>
         <SafeImage
           uri={vn.image?.thumbnail || vn.image?.url}
           sexual={vn.image?.sexual}
@@ -62,6 +65,7 @@ export const VnCard: React.FC<VnCardProps> = ({ vn, index = 0, onPress }) => {
 
         {/* Bottom editorial scrim */}
         <LinearGradient
+          pointerEvents="none"
           colors={[
             'transparent',
             'rgba(9, 9, 15, 0.72)',
@@ -71,7 +75,7 @@ export const VnCard: React.FC<VnCardProps> = ({ vn, index = 0, onPress }) => {
           style={styles.gradient}
         />
 
-        <View style={styles.content}>
+        <View style={styles.content} pointerEvents="none">
           <Text style={styles.title} numberOfLines={2}>
             {vn.title}
           </Text>
@@ -98,9 +102,11 @@ export const VnCard: React.FC<VnCardProps> = ({ vn, index = 0, onPress }) => {
           </View>
         </View>
       </ScaleButton>
-    </FadeInView>
+    </View>
   );
 };
+
+export const VnCard = React.memo(VnCardInner);
 
 const styles = StyleSheet.create({
   containerWrapper: {

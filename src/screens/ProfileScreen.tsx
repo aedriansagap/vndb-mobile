@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -17,6 +17,7 @@ import {
   Pressable,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   BookOpen,
@@ -39,6 +40,7 @@ import { CompositeScreenProps } from '@react-navigation/native';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { UserListEntry, fetchUserList } from '../api/vndb';
+import { queryKeys } from '../query/queryClient';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { SafeImage } from '../components/SafeImage';
 import { ScaleButton } from '../components/animations/ScaleButton';
@@ -76,6 +78,7 @@ const LABEL_COLOR_MAP: Record<number, string> = {
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
+  const qc = useQueryClient();
   const {
     blurNsfw,
     setBlurNsfw,
@@ -92,7 +95,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     labels,
     isLoading: authLoading,
     authError,
-    listRevision,
     signIn,
     signOut,
     refreshProfile,
@@ -106,101 +108,53 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
 
   const [selectedLabelId, setSelectedLabelId] = useState<number | null>(null);
   const [listSort, setListSort] = useState<ListSort>('lastmod');
-
-  const [userList, setUserList] = useState<UserListEntry[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [listError, setListError] = useState<string | null>(null);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-
   const [prefsModalVisible, setPrefsModalVisible] = useState(false);
-  const listAbortRef = useRef<AbortController | null>(null);
 
-  const loadListPage = useCallback(
-    async (
-      activeToken: string,
-      userId: string,
-      pageNum: number,
-      labelId: number | null,
-      sort: ListSort,
-      isRefresh = false
-    ) => {
-      if (pageNum === 1) {
-        listAbortRef.current?.abort();
-      }
-      const controller = new AbortController();
-      if (pageNum === 1) {
-        listAbortRef.current = controller;
-      }
+  const listQuery = useInfiniteQuery({
+    queryKey: queryKeys.userList(authInfo?.id || '', selectedLabelId, listSort),
+    enabled: Boolean(token && authInfo?.id),
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchUserList(token!, authInfo!.id, {
+        page: pageParam,
+        results: 30,
+        labelId: selectedLabelId,
+        sort: listSort,
+        reverse: listSort !== 'title',
+        signal,
+      }),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.more ? lastPageParam + 1 : undefined,
+  });
 
-      try {
-        if (pageNum === 1 && !isRefresh) {
-          setLoadingList(true);
-          setListError(null);
-        } else if (pageNum > 1) {
-          setLoadingMore(true);
-        }
-        setLoadMoreError(null);
-
-        const data = await fetchUserList(activeToken, userId, {
-          page: pageNum,
-          results: 30,
-          labelId,
-          sort,
-          reverse: sort !== 'title',
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-
-        if (pageNum === 1) {
-          setUserList(data.results || []);
-          setListError(null);
-        } else {
-          setUserList((prev) => {
-            const seen = new Set(prev.map((x) => x.id));
-            return [
-              ...prev,
-              ...(data.results || []).filter((x) => !seen.has(x.id)),
-            ];
-          });
-        }
-        setHasMore(Boolean(data.more));
-        setPage(pageNum);
-      } catch (err: unknown) {
-        if (controller.signal.aborted) return;
-        const message =
-          err instanceof Error ? err.message : 'Failed to load your VN list.';
-        if (pageNum === 1) {
-          setListError(message);
-        } else {
-          setLoadMoreError(message);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingList(false);
-          setLoadingMore(false);
-          setRefreshing(false);
+  const userList = useMemo(() => {
+    const seen = new Set<string>();
+    const list: UserListEntry[] = [];
+    for (const page of listQuery.data?.pages ?? []) {
+      for (const item of page.results || []) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
         }
       }
-    },
-    []
-  );
-
-  // Fetch list once authInfo is ready and whenever filter, sort, or remote listRevision changes
-  useEffect(() => {
-    if (!token || !authInfo?.id) {
-      setUserList([]);
-      setListError(null);
-      return;
     }
-    loadListPage(token, authInfo.id, 1, selectedLabelId, listSort);
-    return () => {
-      listAbortRef.current?.abort();
-    };
-  }, [token, authInfo?.id, selectedLabelId, listSort, listRevision, loadListPage]);
+    return list;
+  }, [listQuery.data]);
+
+  const loadingList = listQuery.isPending && userList.length === 0;
+  const loadingMore = listQuery.isFetchingNextPage;
+  const listError =
+    listQuery.isError && userList.length === 0
+      ? listQuery.error instanceof Error
+        ? listQuery.error.message
+        : 'Failed to load your VN list.'
+      : null;
+  const loadMoreError = listQuery.isFetchNextPageError
+    ? listQuery.error instanceof Error
+      ? listQuery.error.message
+      : 'Failed to load more entries.'
+    : null;
 
   const handleLogin = async () => {
     const cleaned = tokenInput.trim();
@@ -222,39 +176,41 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   };
 
   const handleLogout = async () => {
-    listAbortRef.current?.abort();
     await signOut();
-    setUserList([]);
+    qc.removeQueries({ queryKey: ['userList'] });
+    qc.removeQueries({ queryKey: ['userListEntry'] });
     setSelectedLabelId(null);
     setTokenInput('');
     setLoginError(null);
-    setListError(null);
   };
 
-  const handleRefresh = () => {
+  const handleRefresh = useCallback(async () => {
     if (!token) return;
     if (!authInfo?.id) {
       refreshProfile();
       return;
     }
     setRefreshing(true);
-    refreshLabels();
-    loadListPage(token, authInfo.id, 1, selectedLabelId, listSort, true);
-  };
+    try {
+      await Promise.all([refreshLabels(), listQuery.refetch()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [token, authInfo?.id, refreshProfile, refreshLabels, listQuery]);
 
-  const handleLoadMore = () => {
+  const handleLoadMore = useCallback(() => {
     if (
       !token ||
       !authInfo?.id ||
-      loadingMore ||
-      loadingList ||
-      !hasMore ||
-      loadMoreError
+      listQuery.isFetchingNextPage ||
+      listQuery.isPending ||
+      !listQuery.hasNextPage ||
+      listQuery.isFetchNextPageError
     ) {
       return;
     }
-    loadListPage(token, authInfo.id, page + 1, selectedLabelId, listSort);
-  };
+    listQuery.fetchNextPage();
+  }, [token, authInfo?.id, listQuery]);
 
   const loading = authLoading && !authInfo && !authError;
   const error = loginError || authError;
@@ -656,11 +612,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           </Text>
           <TouchableOpacity
             style={styles.loginButton}
-            onPress={() =>
-              token &&
-              authInfo?.id &&
-              loadListPage(token, authInfo.id, 1, selectedLabelId, listSort)
-            }
+            onPress={() => listQuery.refetch()}
           >
             <RefreshCw color={colors.text} size={15} />
             <Text style={styles.loginButtonText}>Retry</Text>
@@ -684,6 +636,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           showsVerticalScrollIndicator={false}
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.45}
+          initialNumToRender={10}
+          maxToRenderPerBatch={12}
+          windowSize={7}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -702,17 +657,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                 <Text style={styles.emptyText}>{loadMoreError}</Text>
                 <TouchableOpacity
                   style={styles.clearHistoryBtn}
-                  onPress={() =>
-                    token &&
-                    authInfo?.id &&
-                    loadListPage(
-                      token,
-                      authInfo.id,
-                      page + 1,
-                      selectedLabelId,
-                      listSort
-                    )
-                  }
+                  onPress={() => listQuery.fetchNextPage()}
                 >
                   <RefreshCw color={colors.primary} size={13} />
                   <Text style={styles.clearHistoryText}>Retry</Text>
