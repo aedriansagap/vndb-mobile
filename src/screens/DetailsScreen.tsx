@@ -60,6 +60,12 @@ import { LightboxModal } from '../components/LightboxModal';
 import { SkeletonBox } from '../components/SkeletonLoader';
 import { SpoilerLevel, usePreferences } from '../context/PreferencesContext';
 import { useAuth } from '../context/AuthContext';
+import { useBookmarks } from '../context/BookmarksContext';
+import {
+  hapticSelection,
+  hapticSuccess,
+  hapticWarning,
+} from '../utils/haptics';
 import {
   formatCharacterRole,
   formatCompactNumber,
@@ -108,13 +114,21 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const {
     token: authToken,
     authInfo,
+    labels: accountLabels,
     canWriteList,
     bumpListRevision,
     refreshLabels,
   } = useAuth();
+  const { isBookmarked, toggleBookmark } = useBookmarks();
 
   const initialVn = route.params.vn;
   const vnId = route.params.vnId || initialVn?.id || '';
+  const bookmarked = vnId ? isBookmarked(vnId) : false;
+
+  const customLabels = useMemo(
+    () => accountLabels.filter((l) => l.id > 7),
+    [accountLabels]
+  );
 
   const [activeTab, setActiveTab] = useState<DetailTab>('Overview');
 
@@ -149,11 +163,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const [savedNotes, setSavedNotes] = useState('');
   const [isUpdatingList, setIsUpdatingList] = useState(false);
   const [listFeedback, setListFeedback] = useState<string | null>(null);
+  const [bookmarkToast, setBookmarkToast] = useState<string | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bookmarkToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   useEffect(() => {
     return () => {
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (bookmarkToastTimerRef.current) {
+        clearTimeout(bookmarkToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -307,6 +328,54 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     }, 2200);
   }, []);
 
+  const showBookmarkToast = useCallback((msg: string) => {
+    if (bookmarkToastTimerRef.current) {
+      clearTimeout(bookmarkToastTimerRef.current);
+    }
+    setBookmarkToast(msg);
+    bookmarkToastTimerRef.current = setTimeout(() => {
+      setBookmarkToast(null);
+      bookmarkToastTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const handleToggleBookmark = useCallback(() => {
+    if (!detail) return;
+    const added = toggleBookmark(detail);
+    if (added) {
+      hapticSuccess();
+      showBookmarkToast('Saved to offline bookmarks');
+    } else {
+      hapticSelection();
+      showBookmarkToast('Removed from bookmarks');
+    }
+  }, [detail, toggleBookmark, showBookmarkToast]);
+
+  const handleOpenDeveloper = useCallback(
+    (dev: { id: string; name: string }) => {
+      hapticSelection();
+      navigation.navigate('Main', {
+        screen: 'SearchTab',
+        params: {
+          initialProducerId: dev.id,
+          initialProducerName: dev.name,
+        },
+      });
+    },
+    [navigation]
+  );
+
+  const handleOpenLanguage = useCallback(
+    (lang: string) => {
+      hapticSelection();
+      navigation.navigate('Main', {
+        screen: 'SearchTab',
+        params: { initialLanguage: lang },
+      });
+    },
+    [navigation]
+  );
+
   const handleVndbLink = useCallback(
     (target: { type: 'vn' | 'character'; id: string }) => {
       if (target.type === 'vn') {
@@ -332,6 +401,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
   const handleShare = () => {
     if (!vnId) return;
+    hapticSelection();
     const url = `https://vndb.org/${vnId}`;
     Share.share({
       title: detail?.title || vnId,
@@ -403,12 +473,22 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       bumpListRevision();
       refreshLabels();
       invalidateUserListCaches();
+      hapticSuccess();
       showTempFeedback('List updated');
     } catch {
+      hapticWarning();
       showTempFeedback('Update failed — check listwrite permission');
     } finally {
       setIsUpdatingList(false);
     }
+  };
+
+  const handleAdjustScore = (delta: number) => {
+    if (userVote === null || isUpdatingList || !canWriteList) return;
+    const next = Math.max(10, Math.min(100, userVote + delta));
+    if (next === userVote) return;
+    hapticSelection();
+    handleUpdateList(next, undefined);
   };
 
   const handleSaveNotes = async () => {
@@ -421,8 +501,10 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       setSavedNotes(cleaned);
       bumpListRevision();
       invalidateUserListCaches();
+      hapticSuccess();
       showTempFeedback('Notes saved');
     } catch {
+      hapticWarning();
       showTempFeedback('Failed to save notes');
     } finally {
       setIsUpdatingList(false);
@@ -442,8 +524,10 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       bumpListRevision();
       refreshLabels();
       invalidateUserListCaches();
+      hapticWarning();
       showTempFeedback('Removed from list');
     } catch {
+      hapticWarning();
       showTempFeedback('Failed to remove entry');
     } finally {
       setIsUpdatingList(false);
@@ -656,6 +740,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   ]}
                   onPress={() => handleUpdateList(undefined, st.id)}
                   disabled={isUpdatingList || !canWriteList}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`Status ${st.label}`}
                 >
                   <Text
                     style={[
@@ -670,7 +757,62 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             })}
           </ScrollView>
 
-          <Text style={styles.controlLabel}>Your Score</Text>
+          {customLabels.length > 0 && (
+            <>
+              <Text style={styles.controlLabel}>Custom Labels</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.pillRow}
+              >
+                {customLabels.map((lbl) => {
+                  const active = userLabels.includes(lbl.id);
+                  return (
+                    <TouchableOpacity
+                      key={lbl.id}
+                      style={[
+                        styles.statusPill,
+                        active && {
+                          backgroundColor: colors.primary,
+                          borderColor: colors.primary,
+                        },
+                      ]}
+                      onPress={() => handleUpdateList(undefined, lbl.id)}
+                      disabled={isUpdatingList || !canWriteList}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`Custom label ${lbl.label}`}
+                    >
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          active && styles.statusPillTextActive,
+                        ]}
+                      >
+                        {lbl.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </>
+          )}
+
+          <View style={styles.scoreHeaderRow}>
+            <Text
+              style={[styles.controlLabel, { marginTop: 0, marginBottom: 0 }]}
+            >
+              Your Score
+            </Text>
+            {userVote !== null && (
+              <View style={styles.exactScoreBadge}>
+                <Star color={colors.secondary} fill={colors.secondary} size={11} />
+                <Text style={styles.exactScoreText}>
+                  {(userVote / 10).toFixed(1)} / 10
+                </Text>
+              </View>
+            )}
+          </View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -683,6 +825,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               ]}
               onPress={() => handleUpdateList(null, undefined)}
               disabled={isUpdatingList || !canWriteList}
+              accessibilityRole="button"
+              accessibilityState={{ selected: userVote === null }}
+              accessibilityLabel="Clear score"
             >
               <Text
                 style={[
@@ -695,19 +840,30 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             </TouchableOpacity>
             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((score) => {
               const apiVote = score * 10;
-              const active =
-                userVote !== null && Math.round(userVote / 10) === score;
+              const isExact = userVote === apiVote;
+              const isBucket =
+                userVote !== null &&
+                !isExact &&
+                Math.floor(userVote / 10) === score;
               return (
                 <TouchableOpacity
                   key={score}
-                  style={[styles.scorePill, active && styles.scorePillActive]}
+                  style={[
+                    styles.scorePill,
+                    isExact && styles.scorePillActive,
+                    isBucket && styles.scorePillPartial,
+                  ]}
                   onPress={() => handleUpdateList(apiVote, undefined)}
                   disabled={isUpdatingList || !canWriteList}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isExact }}
+                  accessibilityLabel={`Rate ${score} out of 10`}
                 >
                   <Text
                     style={[
                       styles.scorePillText,
-                      active && styles.scorePillTextActive,
+                      isExact && styles.scorePillTextActive,
+                      isBucket && styles.scorePillTextPartial,
                     ]}
                   >
                     {score}
@@ -716,6 +872,49 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               );
             })}
           </ScrollView>
+
+          {canWriteList && userVote !== null && (
+            <View style={styles.fineTuneRow}>
+              <Text style={styles.fineTuneLabel}>Fine-tune</Text>
+              <View style={styles.fineTuneControls}>
+                {(
+                  [
+                    { delta: -5, label: '−0.5', a11y: 'Decrease score by 0.5' },
+                    { delta: -1, label: '−0.1', a11y: 'Decrease score by 0.1' },
+                    { delta: 1, label: '+0.1', a11y: 'Increase score by 0.1' },
+                    { delta: 5, label: '+0.5', a11y: 'Increase score by 0.5' },
+                  ] as const
+                ).map((step) => {
+                  const disabled =
+                    isUpdatingList ||
+                    (step.delta < 0 && userVote <= 10) ||
+                    (step.delta > 0 && userVote >= 100);
+                  return (
+                    <TouchableOpacity
+                      key={step.label}
+                      style={[
+                        styles.fineTuneBtn,
+                        disabled && styles.fineTuneBtnDisabled,
+                      ]}
+                      onPress={() => handleAdjustScore(step.delta)}
+                      disabled={disabled}
+                      accessibilityRole="button"
+                      accessibilityLabel={step.a11y}
+                    >
+                      <Text
+                        style={[
+                          styles.fineTuneBtnText,
+                          disabled && styles.fineTuneBtnTextDisabled,
+                        ]}
+                      >
+                        {step.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
 
           {/* Personal Notes */}
           <Text style={styles.controlLabel}>Personal Notes</Text>
@@ -734,6 +933,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 style={styles.saveNotesBtn}
                 onPress={handleSaveNotes}
                 disabled={isUpdatingList}
+                accessibilityRole="button"
+                accessibilityLabel="Save personal notes"
               >
                 <Check color="#FFF" size={16} />
               </TouchableOpacity>
@@ -747,6 +948,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           onPress={() =>
             navigation.navigate('Main', { screen: 'ProfileTab' })
           }
+          accessibilityRole="button"
+          accessibilityLabel="Connect your VNDB token in Profile"
         >
           <Bookmark color={colors.primary} size={18} />
           <View style={{ flex: 1 }}>
@@ -800,9 +1003,11 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 key={shot.id || idx}
                 style={styles.screenshotCard}
                 onPress={() => {
+                  hapticSelection();
                   setLightboxIndex(idx);
                   setLightboxVisible(true);
                 }}
+                accessibilityLabel={`Open screenshot ${idx + 1} of ${screenshots.length}`}
               >
                 <SafeImage
                   uri={shot.thumbnail || shot.url}
@@ -826,10 +1031,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               <Text style={styles.infoLabel}>Developer</Text>
               <View style={styles.infoValueCol}>
                 {detail.developers.map((dev) => (
-                  <Text key={dev.id} style={styles.infoValue}>
-                    {dev.name}
-                    {dev.type ? ` (${formatProducerType(dev.type)})` : ''}
-                  </Text>
+                  <TouchableOpacity
+                    key={dev.id}
+                    onPress={() => handleOpenDeveloper(dev)}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Browse visual novels by ${dev.name}`}
+                  >
+                    <Text style={styles.infoValueLink}>
+                      {dev.name}
+                      {dev.type ? ` (${formatProducerType(dev.type)})` : ''}
+                    </Text>
+                  </TouchableOpacity>
                 ))}
               </View>
             </View>
@@ -845,9 +1058,16 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           {detail?.olang && (
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Original Language</Text>
-              <Text style={styles.infoValue}>
-                {formatLanguage(detail.olang)}
-              </Text>
+              <TouchableOpacity
+                onPress={() => handleOpenLanguage(detail.olang!)}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={`Browse visual novels in ${formatLanguage(detail.olang)}`}
+              >
+                <Text style={styles.infoValueLink}>
+                  {formatLanguage(detail.olang)}
+                </Text>
+              </TouchableOpacity>
             </View>
           )}
 
@@ -927,12 +1147,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   <TouchableOpacity
                     key={plat}
                     style={styles.platformBadge}
-                    onPress={() =>
+                    onPress={() => {
+                      hapticSelection();
                       navigation.navigate('Main', {
                         screen: 'SearchTab',
                         params: { initialPlatform: plat },
-                      })
-                    }
+                      });
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Browse visual novels on ${formatPlatform(plat)}`}
                   >
                     <Text style={styles.platformBadgeText}>
                       {formatPlatform(plat)}
@@ -954,11 +1177,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               </View>
               <View style={styles.badgeWrap}>
                 {detail.languages.map((lang) => (
-                  <View key={lang} style={styles.langBadge}>
+                  <TouchableOpacity
+                    key={lang}
+                    style={styles.langBadge}
+                    onPress={() => handleOpenLanguage(lang)}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Browse visual novels in ${formatLanguage(lang)}`}
+                  >
                     <Text style={styles.langBadgeText}>
                       {formatLanguage(lang)}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
                 ))}
               </View>
             </View>
@@ -976,7 +1206,27 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               <View style={{ flex: 1 }}>
                 <Text style={styles.quoteBody}>“{q.quote}”</Text>
                 {q.character?.name ? (
-                  <Text style={styles.quoteAuthor}>— {q.character.name}</Text>
+                  q.character.id ? (
+                    <TouchableOpacity
+                      onPress={() => {
+                        hapticSelection();
+                        navigation.push('CharacterDetails', {
+                          characterId: q.character!.id,
+                        });
+                      }}
+                      activeOpacity={0.75}
+                      style={styles.quoteAuthorBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open character ${q.character.name}`}
+                    >
+                      <Text style={styles.quoteAuthorLink}>
+                        — {q.character.name}
+                      </Text>
+                      <ChevronRight color={colors.accent} size={13} />
+                    </TouchableOpacity>
+                  ) : (
+                    <Text style={styles.quoteAuthor}>— {q.character.name}</Text>
+                  )
                 ) : null}
               </View>
             </View>
@@ -1780,6 +2030,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
             <View style={styles.topBarRight}>
               <TouchableOpacity
+                style={[styles.circleBtn, bookmarked && styles.circleBtnActive]}
+                onPress={handleToggleBookmark}
+                disabled={!detail}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ selected: bookmarked }}
+                accessibilityLabel={
+                  bookmarked
+                    ? 'Remove visual novel from bookmarks'
+                    : 'Save visual novel to bookmarks'
+                }
+              >
+                <Bookmark
+                  color={bookmarked ? colors.primary : colors.text}
+                  fill={bookmarked ? colors.primary : 'transparent'}
+                  size={19}
+                />
+              </TouchableOpacity>
+              <TouchableOpacity
                 style={styles.circleBtn}
                 onPress={handleShare}
                 activeOpacity={0.8}
@@ -1867,9 +2136,23 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   </Text>
                 ) : null}
                 {detail.developers && detail.developers.length > 0 ? (
-                  <Text style={styles.devLine} numberOfLines={1}>
-                    {detail.developers.map((d) => d.name).join(' · ')}
-                  </Text>
+                  <View style={styles.devLineRow}>
+                    {detail.developers.map((dev, idx) => (
+                      <React.Fragment key={dev.id}>
+                        {idx > 0 && <Text style={styles.devLineSep}>·</Text>}
+                        <TouchableOpacity
+                          onPress={() => handleOpenDeveloper(dev)}
+                          activeOpacity={0.75}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Browse visual novels by ${dev.name}`}
+                        >
+                          <Text style={styles.devLine} numberOfLines={1}>
+                            {dev.name}
+                          </Text>
+                        </TouchableOpacity>
+                      </React.Fragment>
+                    ))}
+                  </View>
                 ) : null}
               </>
             ) : (
@@ -1957,7 +2240,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               <TouchableOpacity
                 key={tab.id}
                 style={[styles.tabBtn, active && styles.tabBtnActive]}
-                onPress={() => setActiveTab(tab.id)}
+                onPress={() => {
+                  if (tab.id !== activeTab) {
+                    hapticSelection();
+                    setActiveTab(tab.id);
+                  }
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={tab.label}
               >
                 <Text style={[styles.tabText, active && styles.tabTextActive]}>
                   {tab.label}
@@ -1996,6 +2287,19 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
         </>
         )}
       </ScrollView>
+
+      {bookmarkToast && (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.bookmarkToast,
+            { bottom: Math.max(insets.bottom, spacing.md) + spacing.md },
+          ]}
+        >
+          <Bookmark color={colors.primary} fill={colors.primary} size={14} />
+          <Text style={styles.bookmarkToastText}>{bookmarkToast}</Text>
+        </View>
+      )}
 
       {/* Fullscreen Screenshot Lightbox */}
       <LightboxModal
@@ -2111,11 +2415,22 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: 3,
   },
+  devLineRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 5,
+  },
   devLine: {
     fontSize: 13,
     fontWeight: '700',
     color: colors.primary,
-    marginTop: 5,
+  },
+  devLineSep: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textSubtle,
   },
   statsStrip: {
     flexDirection: 'row',
@@ -2986,6 +3301,125 @@ const styles = StyleSheet.create({
   retryText: {
     color: colors.text,
     fontSize: 13.5,
+    fontWeight: '700',
+  },
+  circleBtnActive: {
+    backgroundColor: 'rgba(255, 46, 147, 0.22)',
+    borderColor: colors.primaryBorder,
+  },
+  scoreHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.sm + 2,
+    marginBottom: spacing.xs + 2,
+  },
+  exactScoreBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.secondaryMuted,
+    borderWidth: 1,
+    borderColor: colors.secondaryBorder,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: borderRadius.round,
+  },
+  exactScoreText: {
+    color: colors.secondary,
+    fontSize: 11.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  scorePillPartial: {
+    backgroundColor: colors.secondaryMuted,
+    borderColor: colors.secondaryBorder,
+  },
+  scorePillTextPartial: {
+    color: colors.secondary,
+    fontWeight: '800',
+  },
+  fineTuneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    gap: spacing.sm,
+  },
+  fineTuneLabel: {
+    color: colors.textMuted,
+    fontSize: 11.5,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  fineTuneControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  fineTuneBtn: {
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: borderRadius.sm,
+  },
+  fineTuneBtnDisabled: {
+    opacity: 0.35,
+  },
+  fineTuneBtnText: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  fineTuneBtnTextDisabled: {
+    color: colors.textSubtle,
+  },
+  infoValueLink: {
+    color: colors.primary,
+    fontSize: 13.5,
+    fontWeight: '700',
+    textAlign: 'right',
+  },
+  quoteAuthorBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 2,
+    marginTop: 5,
+  },
+  quoteAuthorLink: {
+    color: colors.accent,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  bookmarkToast: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: borderRadius.round,
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  bookmarkToastText: {
+    color: colors.text,
+    fontSize: 12.5,
     fontWeight: '700',
   },
 });

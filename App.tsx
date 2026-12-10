@@ -14,6 +14,7 @@ import { ProfileScreen } from './src/screens/ProfileScreen';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { PreferencesProvider } from './src/context/PreferencesContext';
 import { AuthProvider } from './src/context/AuthContext';
+import { BookmarksProvider } from './src/context/BookmarksContext';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { queryClient } from './src/query/queryClient';
 import { MainTabParamList, RootStackParamList } from './src/navigation/types';
@@ -99,24 +100,26 @@ export default function App() {
       <QueryClientProvider client={queryClient}>
         <SafeAreaProvider>
           <PreferencesProvider>
-            <AuthProvider>
-              <StatusBar style="light" />
-              <NavigationContainer theme={AppDarkTheme}>
-                <Stack.Navigator
-                  screenOptions={{
-                    headerShown: false,
-                    contentStyle: { backgroundColor: colors.background },
-                  }}
-                >
-                  <Stack.Screen name="Main" component={TabNavigator} />
-                  <Stack.Screen name="Details" component={DetailsScreen} />
-                  <Stack.Screen
-                    name="CharacterDetails"
-                    component={CharacterDetailsScreen}
-                  />
-                </Stack.Navigator>
-              </NavigationContainer>
-            </AuthProvider>
+            <BookmarksProvider>
+              <AuthProvider>
+                <StatusBar style="light" />
+                <NavigationContainer theme={AppDarkTheme}>
+                  <Stack.Navigator
+                    screenOptions={{
+                      headerShown: false,
+                      contentStyle: { backgroundColor: colors.background },
+                    }}
+                  >
+                    <Stack.Screen name="Main" component={TabNavigator} />
+                    <Stack.Screen name="Details" component={DetailsScreen} />
+                    <Stack.Screen
+                      name="CharacterDetails"
+                      component={CharacterDetailsScreen}
+                    />
+                  </Stack.Navigator>
+                </NavigationContainer>
+              </AuthProvider>
+            </BookmarksProvider>
           </PreferencesProvider>
         </SafeAreaProvider>
       </QueryClientProvider>

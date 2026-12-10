@@ -20,6 +20,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  Bookmark,
   BookOpen,
   Clock,
   ExternalLink,
@@ -28,6 +29,7 @@ import {
   Key,
   LogOut,
   RefreshCw,
+  Search,
   Settings,
   Shield,
   SlidersHorizontal,
@@ -46,9 +48,12 @@ import { SafeImage } from '../components/SafeImage';
 import { ScaleButton } from '../components/animations/ScaleButton';
 import { SpoilerLevel, usePreferences } from '../context/PreferencesContext';
 import { useAuth } from '../context/AuthContext';
+import { BookmarkedVN, useBookmarks } from '../context/BookmarksContext';
+import { hapticSelection, hapticWarning } from '../utils/haptics';
 import {
   formatMinutes,
   formatRatingShort,
+  formatReleaseYear,
 } from '../utils/vndbFormatters';
 import { colors, spacing, borderRadius } from '../theme/colors';
 
@@ -100,12 +105,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     refreshProfile,
     refreshLabels,
   } = useAuth();
+  const { bookmarks, removeBookmark, clearBookmarks } = useBookmarks();
 
   const [tokenInput, setTokenInput] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [submittingLogin, setSubmittingLogin] = useState(false);
 
+  const [activeView, setActiveView] = useState<'list' | 'bookmarks'>('list');
+  const [listSearch, setListSearch] = useState('');
   const [selectedLabelId, setSelectedLabelId] = useState<number | null>(null);
   const [listSort, setListSort] = useState<ListSort>('lastmod');
   const [refreshing, setRefreshing] = useState(false);
@@ -142,6 +150,23 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     return list;
   }, [listQuery.data]);
 
+  const trimmedListSearch = listSearch.trim().toLowerCase();
+  const filteredUserList = useMemo(() => {
+    if (!trimmedListSearch) return userList;
+    return userList.filter((item) => {
+      const title = item.vn?.title?.toLowerCase() || '';
+      const altTitle = item.vn?.alttitle?.toLowerCase() || '';
+      const notes = item.notes?.toLowerCase() || '';
+      const id = item.id.toLowerCase();
+      return (
+        title.includes(trimmedListSearch) ||
+        altTitle.includes(trimmedListSearch) ||
+        notes.includes(trimmedListSearch) ||
+        id.includes(trimmedListSearch)
+      );
+    });
+  }, [userList, trimmedListSearch]);
+
   const loadingList = listQuery.isPending && userList.length === 0;
   const loadingMore = listQuery.isFetchingNextPage;
   const listError =
@@ -176,10 +201,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   };
 
   const handleLogout = async () => {
+    hapticWarning();
     await signOut();
     qc.removeQueries({ queryKey: ['userList'] });
     qc.removeQueries({ queryKey: ['userListEntry'] });
     setSelectedLabelId(null);
+    setListSearch('');
+    setActiveView('list');
     setTokenInput('');
     setLoginError(null);
   };
@@ -211,6 +239,176 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     }
     listQuery.fetchNextPage();
   }, [token, authInfo?.id, listQuery]);
+
+  const renderBookmarkCard = useCallback(
+    (item: BookmarkedVN) => {
+      const rating = formatRatingShort(item.rating);
+      const year = formatReleaseYear(item.released);
+      const dev = item.developers?.[0]?.name;
+      return (
+        <View key={item.id} style={styles.bookmarkRow}>
+          <ScaleButton
+            style={styles.bookmarkCardMain}
+            activeScale={0.98}
+            onPress={() =>
+              navigation.navigate('Details', {
+                vnId: item.id,
+                vn: {
+                  id: item.id,
+                  title: item.title,
+                  alttitle: item.alttitle,
+                  released: item.released,
+                  length: item.length,
+                  length_minutes: item.length_minutes,
+                  rating: item.rating,
+                  developers: item.developers,
+                  image: item.image,
+                  description: null,
+                },
+              })
+            }
+            accessibilityLabel={`Open bookmarked visual novel ${item.title}`}
+          >
+            <SafeImage
+              uri={item.image?.thumbnail || item.image?.url}
+              sexual={item.image?.sexual}
+              violence={item.image?.violence}
+              style={styles.bookmarkImage}
+              compactBadge
+            />
+            <View style={styles.bookmarkBody}>
+              <Text style={styles.listTitle} numberOfLines={2}>
+                {item.title}
+              </Text>
+              {(dev || year) && (
+                <Text style={styles.bookmarkSub} numberOfLines={1}>
+                  {[dev, year].filter(Boolean).join(' · ')}
+                </Text>
+              )}
+              <View style={styles.itemScoreRow}>
+                {rating ? (
+                  <View style={styles.globalScorePill}>
+                    <Star color={colors.gold} fill={colors.gold} size={11} />
+                    <Text style={styles.globalScoreText}>{rating}</Text>
+                  </View>
+                ) : null}
+                <Text style={styles.bookmarkIdText}>{item.id}</Text>
+              </View>
+            </View>
+          </ScaleButton>
+          <TouchableOpacity
+            style={styles.bookmarkRemoveBtn}
+            onPress={() => {
+              hapticSelection();
+              removeBookmark(item.id);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove ${item.title} from bookmarks`}
+          >
+            <Trash2 color={colors.textMuted} size={16} />
+          </TouchableOpacity>
+        </View>
+      );
+    },
+    [navigation, removeBookmark]
+  );
+
+  const renderBookmarkItem = useCallback(
+    ({ item }: { item: BookmarkedVN }) => renderBookmarkCard(item),
+    [renderBookmarkCard]
+  );
+
+  const renderUserListItem = useCallback(
+    ({ item }: { item: UserListEntry }) => {
+      const vn = item.vn;
+      const visibleLabels = (item.labels || []).filter((l) => l.id !== 7);
+      const globalRating = formatRatingShort(vn?.rating);
+      return (
+        <ScaleButton
+          style={styles.listItem}
+          activeScale={0.98}
+          onPress={() =>
+            navigation.navigate('Details', {
+              vn: vn || undefined,
+              vnId: vn?.id || item.id,
+            })
+          }
+          accessibilityLabel={`Open ${vn?.title || item.id}`}
+        >
+          <SafeImage
+            uri={vn?.image?.thumbnail || vn?.image?.url}
+            sexual={vn?.image?.sexual}
+            violence={vn?.image?.violence}
+            style={styles.listImage}
+            compactBadge
+          />
+          <View style={styles.listContent}>
+            <Text style={styles.listTitle} numberOfLines={2}>
+              {vn?.title || item.id}
+            </Text>
+
+            {/* Status Labels */}
+            {visibleLabels.length > 0 && (
+              <View style={styles.itemLabelsRow}>
+                {visibleLabels.slice(0, 3).map((l) => (
+                  <View
+                    key={l.id}
+                    style={[
+                      styles.itemLabelBadge,
+                      {
+                        borderColor:
+                          LABEL_COLOR_MAP[l.id] || colors.primaryBorder,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.itemLabelText,
+                        {
+                          color: LABEL_COLOR_MAP[l.id] || colors.primary,
+                        },
+                      ]}
+                    >
+                      {l.label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {/* Scores */}
+            <View style={styles.itemScoreRow}>
+              {item.vote ? (
+                <View style={styles.myVotePill}>
+                  <Text style={styles.myVoteText}>
+                    My Score {(item.vote / 10).toFixed(1)}
+                  </Text>
+                </View>
+              ) : null}
+              {globalRating ? (
+                <View style={styles.globalScorePill}>
+                  <Star color={colors.gold} fill={colors.gold} size={11} />
+                  <Text style={styles.globalScoreText}>{globalRating}</Text>
+                </View>
+              ) : null}
+            </View>
+
+            {/* Notes Preview */}
+            {item.notes ? (
+              <View style={styles.notePreviewRow}>
+                <StickyNote color={colors.textMuted} size={11} />
+                <Text style={styles.notePreviewText} numberOfLines={1}>
+                  {item.notes}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </ScaleButton>
+      );
+    },
+    [navigation]
+  );
 
   const loading = authLoading && !authInfo && !authError;
   const error = loginError || authError;
@@ -252,7 +450,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         </View>
         <Switch
           value={blurNsfw}
-          onValueChange={setBlurNsfw}
+          onValueChange={(val) => {
+            hapticSelection();
+            setBlurNsfw(val);
+          }}
           trackColor={{ false: colors.surfaceLight, true: colors.primary }}
           thumbColor="#FFF"
         />
@@ -282,7 +483,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                   styles.spoilerChoice,
                   active && styles.spoilerChoiceActive,
                 ]}
-                onPress={() => setDefaultSpoilerLevel(opt.lvl)}
+                onPress={() => {
+                  if (opt.lvl !== defaultSpoilerLevel) {
+                    hapticSelection();
+                    setDefaultSpoilerLevel(opt.lvl);
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`Default spoiler level: ${opt.label}`}
               >
                 <Text
                   style={[
@@ -301,7 +510,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
       {recentSearches.length > 0 && (
         <TouchableOpacity
           style={styles.clearHistoryBtn}
-          onPress={clearRecentSearches}
+          onPress={() => {
+            hapticWarning();
+            clearRecentSearches();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Clear recent searches"
         >
           <Trash2 color={colors.textMuted} size={14} />
           <Text style={styles.clearHistoryText}>
@@ -320,7 +534,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     );
   }
 
-  // Signed-out Onboarding + Preferences View
+  // Signed-out Onboarding + Offline Bookmarks + Preferences View
   if (!token) {
     return (
       <SafeAreaView style={styles.container} edges={['top']}>
@@ -331,6 +545,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           <ScrollView
             contentContainerStyle={styles.loginScroll}
             showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
           >
             <Text style={styles.screenHeaderTitle}>Profile</Text>
 
@@ -371,6 +586,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                 <TouchableOpacity
                   onPress={() => setShowToken((p) => !p)}
                   style={styles.eyeBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={showToken ? 'Hide token' : 'Show token'}
                 >
                   {showToken ? (
                     <EyeOff color={colors.textMuted} size={18} />
@@ -400,6 +617,44 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                 your list from the app.
               </Text>
             </View>
+
+            {/* Offline Saved Bookmarks */}
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.sectionTitleGroup}>
+                <Bookmark color={colors.primary} size={15} />
+                <Text style={[styles.sectionHeading, { marginBottom: 0 }]}>
+                  Saved Bookmarks
+                  {bookmarks.length > 0 ? ` (${bookmarks.length})` : ''}
+                </Text>
+              </View>
+              {bookmarks.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => {
+                    hapticWarning();
+                    clearBookmarks();
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear all bookmarks"
+                >
+                  <Text style={styles.clearLink}>Clear</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {bookmarks.length === 0 ? (
+              <View style={styles.emptyBookmarksCard}>
+                <Bookmark color={colors.textSubtle} size={22} />
+                <Text style={styles.emptyBookmarksText}>
+                  Tap the bookmark icon on any visual novel to save it locally —
+                  no VNDB account required.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.bookmarksListBlock}>
+                {bookmarks.map(renderBookmarkCard)}
+              </View>
+            )}
 
             <Text style={styles.sectionHeading}>App Preferences</Text>
             {renderPreferencesContent()}
@@ -521,242 +776,352 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         </View>
       </View>
 
-      {/* Label Filters */}
-      <View style={styles.filtersBlock}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.labelScroll}
+      {/* View Switcher: VNDB List vs Offline Bookmarks */}
+      <View style={styles.segmentWrap}>
+        <TouchableOpacity
+          style={[
+            styles.segmentBtn,
+            activeView === 'list' && styles.segmentBtnActive,
+          ]}
+          onPress={() => {
+            if (activeView !== 'list') {
+              hapticSelection();
+              setActiveView('list');
+            }
+          }}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeView === 'list' }}
+          accessibilityLabel="VNDB List"
         >
-          <TouchableOpacity
+          <BookOpen
+            color={activeView === 'list' ? '#FFF' : colors.textMuted}
+            size={14}
+          />
+          <Text
             style={[
-              styles.labelChip,
-              selectedLabelId === null && styles.labelChipActive,
+              styles.segmentText,
+              activeView === 'list' && styles.segmentTextActive,
             ]}
-            onPress={() => setSelectedLabelId(null)}
           >
-            <Text
-              style={[
-                styles.labelChipText,
-                selectedLabelId === null && styles.labelChipTextActive,
-              ]}
-            >
-              All
-            </Text>
-          </TouchableOpacity>
+            VNDB List
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[
+            styles.segmentBtn,
+            activeView === 'bookmarks' && styles.segmentBtnActive,
+          ]}
+          onPress={() => {
+            if (activeView !== 'bookmarks') {
+              hapticSelection();
+              setActiveView('bookmarks');
+            }
+          }}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeView === 'bookmarks' }}
+          accessibilityLabel={`Bookmarks, ${bookmarks.length} saved`}
+        >
+          <Bookmark
+            color={activeView === 'bookmarks' ? '#FFF' : colors.textMuted}
+            size={14}
+          />
+          <Text
+            style={[
+              styles.segmentText,
+              activeView === 'bookmarks' && styles.segmentTextActive,
+            ]}
+          >
+            Bookmarks{bookmarks.length > 0 ? ` (${bookmarks.length})` : ''}
+          </Text>
+        </TouchableOpacity>
+      </View>
 
-          {labels.map((lbl) => {
-            const active = selectedLabelId === lbl.id;
-            const dotColor = LABEL_COLOR_MAP[lbl.id] || colors.primary;
-            return (
+      {activeView === 'bookmarks' ? (
+        bookmarks.length === 0 ? (
+          <View style={styles.centerContainer}>
+            <Bookmark color={colors.textSubtle} size={34} />
+            <Text style={styles.emptyTitle}>No bookmarks yet</Text>
+            <Text style={styles.emptyText}>
+              Tap the bookmark icon on any visual novel to save it locally for
+              quick offline access.
+            </Text>
+          </View>
+        ) : (
+          <FlatList
+            data={bookmarks}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.listContainer}
+            showsVerticalScrollIndicator={false}
+            ListHeaderComponent={
+              <View style={styles.bookmarksListHeader}>
+                <Text style={styles.bookmarksCountMeta}>
+                  {bookmarks.length} saved locally on this device
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    hapticWarning();
+                    clearBookmarks();
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear all bookmarks"
+                >
+                  <Text style={styles.clearLink}>Clear All</Text>
+                </TouchableOpacity>
+              </View>
+            }
+            renderItem={renderBookmarkItem}
+          />
+        )
+      ) : (
+        <>
+          {/* Quick Search + Label Filters + Sort Strip */}
+          <View style={styles.filtersBlock}>
+            <View style={styles.listSearchWrap}>
+              <Search color={colors.textMuted} size={15} />
+              <TextInput
+                style={styles.listSearchInput}
+                placeholder="Quick-filter loaded list by title or notes..."
+                placeholderTextColor={colors.textSubtle}
+                value={listSearch}
+                onChangeText={setListSearch}
+                returnKeyType="search"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              {listSearch.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => {
+                    hapticSelection();
+                    setListSearch('');
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear list filter"
+                >
+                  <X color={colors.textMuted} size={15} />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.labelScroll}
+            >
               <TouchableOpacity
-                key={lbl.id}
-                style={[styles.labelChip, active && styles.labelChipActive]}
-                onPress={() => setSelectedLabelId(active ? null : lbl.id)}
+                style={[
+                  styles.labelChip,
+                  selectedLabelId === null && styles.labelChipActive,
+                ]}
+                onPress={() => {
+                  if (selectedLabelId !== null) {
+                    hapticSelection();
+                    setSelectedLabelId(null);
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: selectedLabelId === null }}
               >
-                <View style={[styles.labelDot, { backgroundColor: dotColor }]} />
                 <Text
                   style={[
                     styles.labelChipText,
-                    active && styles.labelChipTextActive,
+                    selectedLabelId === null && styles.labelChipTextActive,
                   ]}
                 >
-                  {lbl.label}
-                  {lbl.count !== undefined ? ` (${lbl.count})` : ''}
+                  All
                 </Text>
               </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
 
-        {/* Sort Strip */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.sortScroll}
-        >
-          <Text style={styles.sortPrefix}>Sort:</Text>
-          {LIST_SORTS.map((opt) => {
-            const active = listSort === opt.id;
-            return (
+              {labels.map((lbl) => {
+                const active = selectedLabelId === lbl.id;
+                const dotColor = LABEL_COLOR_MAP[lbl.id] || colors.primary;
+                return (
+                  <TouchableOpacity
+                    key={lbl.id}
+                    style={[styles.labelChip, active && styles.labelChipActive]}
+                    onPress={() => {
+                      hapticSelection();
+                      setSelectedLabelId(active ? null : lbl.id);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                  >
+                    <View
+                      style={[styles.labelDot, { backgroundColor: dotColor }]}
+                    />
+                    <Text
+                      style={[
+                        styles.labelChipText,
+                        active && styles.labelChipTextActive,
+                      ]}
+                    >
+                      {lbl.label}
+                      {lbl.count !== undefined ? ` (${lbl.count})` : ''}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {/* Sort Strip */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.sortScroll}
+            >
+              <Text style={styles.sortPrefix}>Sort:</Text>
+              {LIST_SORTS.map((opt) => {
+                const active = listSort === opt.id;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    style={[styles.sortPill, active && styles.sortPillActive]}
+                    onPress={() => {
+                      if (listSort !== opt.id) {
+                        hapticSelection();
+                        setListSort(opt.id);
+                      }
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                  >
+                    <Text
+                      style={[
+                        styles.sortPillText,
+                        active && styles.sortPillTextActive,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+
+          {/* Personal VN List */}
+          {loadingList ? (
+            <View style={styles.centerContainer}>
+              <ActivityIndicator size="large" color={colors.primary} />
+            </View>
+          ) : listError && userList.length === 0 ? (
+            <View style={styles.centerContainer}>
+              <AlertCircle color={colors.error} size={34} />
+              <Text style={styles.emptyTitle}>Could not load list</Text>
+              <Text style={styles.emptyText} selectable>
+                {listError}
+              </Text>
               <TouchableOpacity
-                key={opt.id}
-                style={[styles.sortPill, active && styles.sortPillActive]}
-                onPress={() => setListSort(opt.id)}
+                style={styles.loginButton}
+                onPress={() => listQuery.refetch()}
               >
-                <Text
-                  style={[
-                    styles.sortPillText,
-                    active && styles.sortPillTextActive,
-                  ]}
-                >
-                  {opt.label}
-                </Text>
+                <RefreshCw color={colors.text} size={15} />
+                <Text style={styles.loginButtonText}>Retry</Text>
               </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      {/* Personal VN List */}
-      {loadingList ? (
-        <View style={styles.centerContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
-      ) : listError && userList.length === 0 ? (
-        <View style={styles.centerContainer}>
-          <AlertCircle color={colors.error} size={34} />
-          <Text style={styles.emptyTitle}>Could not load list</Text>
-          <Text style={styles.emptyText} selectable>
-            {listError}
-          </Text>
-          <TouchableOpacity
-            style={styles.loginButton}
-            onPress={() => listQuery.refetch()}
-          >
-            <RefreshCw color={colors.text} size={15} />
-            <Text style={styles.loginButtonText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      ) : userList.length === 0 ? (
-        <View style={styles.centerContainer}>
-          <BookOpen color={colors.textSubtle} size={34} />
-          <Text style={styles.emptyTitle}>No entries here</Text>
-          <Text style={styles.emptyText}>
-            {selectedLabelId !== null
-              ? 'No visual novels with this label yet.'
-              : 'Add visual novels from any details page to build your list.'}
-          </Text>
-        </View>
-      ) : (
-        <FlatList
-          data={userList}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContainer}
-          showsVerticalScrollIndicator={false}
-          onEndReached={handleLoadMore}
-          onEndReachedThreshold={0.45}
-          initialNumToRender={10}
-          maxToRenderPerBatch={12}
-          windowSize={7}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              tintColor={colors.primary}
-              colors={[colors.primary]}
-            />
-          }
-          ListFooterComponent={
-            loadingMore ? (
-              <View style={{ paddingVertical: spacing.md, alignItems: 'center' }}>
-                <ActivityIndicator size="small" color={colors.primary} />
-              </View>
-            ) : loadMoreError ? (
-              <View style={{ paddingVertical: spacing.md, alignItems: 'center', gap: spacing.xs }}>
-                <Text style={styles.emptyText}>{loadMoreError}</Text>
+            </View>
+          ) : userList.length === 0 ? (
+            <View style={styles.centerContainer}>
+              <BookOpen color={colors.textSubtle} size={34} />
+              <Text style={styles.emptyTitle}>No entries here</Text>
+              <Text style={styles.emptyText}>
+                {selectedLabelId !== null
+                  ? 'No visual novels with this label yet.'
+                  : 'Add visual novels from any details page to build your list.'}
+              </Text>
+            </View>
+          ) : filteredUserList.length === 0 ? (
+            <View style={styles.centerContainer}>
+              <Search color={colors.textSubtle} size={32} />
+              <Text style={styles.emptyTitle}>No matching titles</Text>
+              <Text style={styles.emptyText}>
+                No matches for “{listSearch.trim()}” in {userList.length} loaded{' '}
+                {userList.length === 1 ? 'entry' : 'entries'}.
+              </Text>
+              <View style={styles.emptyActionsRow}>
                 <TouchableOpacity
-                  style={styles.clearHistoryBtn}
-                  onPress={() => listQuery.fetchNextPage()}
+                  style={styles.filterActionBtn}
+                  onPress={() => setListSearch('')}
                 >
-                  <RefreshCw color={colors.primary} size={13} />
-                  <Text style={styles.clearHistoryText}>Retry</Text>
+                  <Text style={styles.filterActionText}>Clear Filter</Text>
                 </TouchableOpacity>
+                {listQuery.hasNextPage && (
+                  <TouchableOpacity
+                    style={[styles.filterActionBtn, styles.filterActionBtnPrimary]}
+                    onPress={handleLoadMore}
+                    disabled={loadingMore}
+                  >
+                    <Text style={styles.filterActionTextPrimary}>
+                      {loadingMore ? 'Loading...' : 'Load More Entries'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
-            ) : (
-              <View style={{ height: spacing.lg }} />
-            )
-          }
-          renderItem={({ item }) => {
-            const vn = item.vn;
-            const visibleLabels = (item.labels || []).filter((l) => l.id !== 7);
-            const globalRating = formatRatingShort(vn?.rating);
-            return (
-              <ScaleButton
-                style={styles.listItem}
-                activeScale={0.98}
-                onPress={() =>
-                  navigation.navigate('Details', {
-                    vn: vn || undefined,
-                    vnId: vn?.id || item.id,
-                  })
-                }
-              >
-                <SafeImage
-                  uri={vn?.image?.thumbnail || vn?.image?.url}
-                  sexual={vn?.image?.sexual}
-                  violence={vn?.image?.violence}
-                  style={styles.listImage}
-                  compactBadge
+            </View>
+          ) : (
+            <FlatList
+              data={filteredUserList}
+              keyExtractor={(item) => item.id}
+              contentContainerStyle={styles.listContainer}
+              showsVerticalScrollIndicator={false}
+              keyboardDismissMode="on-drag"
+              keyboardShouldPersistTaps="handled"
+              onEndReached={trimmedListSearch ? undefined : handleLoadMore}
+              onEndReachedThreshold={0.45}
+              initialNumToRender={10}
+              maxToRenderPerBatch={12}
+              windowSize={7}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={handleRefresh}
+                  tintColor={colors.primary}
+                  colors={[colors.primary]}
                 />
-                <View style={styles.listContent}>
-                  <Text style={styles.listTitle} numberOfLines={2}>
-                    {vn?.title || item.id}
-                  </Text>
-
-                  {/* Status Labels */}
-                  {visibleLabels.length > 0 && (
-                    <View style={styles.itemLabelsRow}>
-                      {visibleLabels.slice(0, 3).map((l) => (
-                        <View
-                          key={l.id}
-                          style={[
-                            styles.itemLabelBadge,
-                            {
-                              borderColor:
-                                LABEL_COLOR_MAP[l.id] || colors.borderStrong,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.itemLabelText,
-                              {
-                                color:
-                                  LABEL_COLOR_MAP[l.id] || colors.textSecondary,
-                              },
-                            ]}
-                          >
-                            {l.label}
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
-                  )}
-
-                  {/* Scores */}
-                  <View style={styles.itemScoreRow}>
-                    {item.vote ? (
-                      <View style={styles.myVotePill}>
-                        <Text style={styles.myVoteText}>
-                          My Score {(item.vote / 10).toFixed(1)}
-                        </Text>
-                      </View>
-                    ) : null}
-                    {globalRating ? (
-                      <View style={styles.globalScorePill}>
-                        <Star color={colors.gold} fill={colors.gold} size={11} />
-                        <Text style={styles.globalScoreText}>
-                          {globalRating}
-                        </Text>
-                      </View>
-                    ) : null}
+              }
+              ListFooterComponent={
+                loadingMore ? (
+                  <View style={{ paddingVertical: spacing.md, alignItems: 'center' }}>
+                    <ActivityIndicator size="small" color={colors.primary} />
                   </View>
-
-                  {/* Notes Preview */}
-                  {item.notes ? (
-                    <View style={styles.notePreviewRow}>
-                      <StickyNote color={colors.textMuted} size={11} />
-                      <Text style={styles.notePreviewText} numberOfLines={1}>
-                        {item.notes}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-              </ScaleButton>
-            );
-          }}
-        />
+                ) : loadMoreError ? (
+                  <View
+                    style={{
+                      paddingVertical: spacing.md,
+                      alignItems: 'center',
+                      gap: spacing.xs,
+                    }}
+                  >
+                    <Text style={styles.emptyText}>{loadMoreError}</Text>
+                    <TouchableOpacity
+                      style={styles.clearHistoryBtn}
+                      onPress={() => listQuery.fetchNextPage()}
+                    >
+                      <RefreshCw color={colors.primary} size={13} />
+                      <Text style={styles.clearHistoryText}>Retry</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : trimmedListSearch && listQuery.hasNextPage ? (
+                  <View style={styles.filteredFooter}>
+                    <Text style={styles.filteredFooterText}>
+                      Showing {filteredUserList.length} of {userList.length} loaded
+                      entries
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.filterActionBtn}
+                      onPress={handleLoadMore}
+                    >
+                      <Text style={styles.filterActionText}>Load More</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <View style={{ height: spacing.lg }} />
+                )
+              }
+              renderItem={renderUserListItem}
+            />
+          )}
+        </>
       )}
 
       {/* Preferences Modal */}
@@ -1300,5 +1665,178 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  sectionTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  clearLink: {
+    color: colors.primary,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  emptyBookmarksCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm + 4,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.lg,
+    padding: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  emptyBookmarksText: {
+    flex: 1,
+    color: colors.textMuted,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  bookmarksListBlock: {
+    marginBottom: spacing.lg,
+  },
+  bookmarkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.lg,
+    marginBottom: spacing.sm + 2,
+    overflow: 'hidden',
+  },
+  bookmarkCardMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  bookmarkImage: {
+    width: 68,
+    height: 96,
+  },
+  bookmarkBody: {
+    flex: 1,
+    paddingHorizontal: spacing.sm + 4,
+    paddingVertical: spacing.sm,
+  },
+  bookmarkSub: {
+    color: colors.textMuted,
+    fontSize: 12,
+    marginBottom: 6,
+  },
+  bookmarkIdText: {
+    color: colors.textSubtle,
+    fontSize: 11,
+    fontFamily: 'monospace',
+  },
+  bookmarkRemoveBtn: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  segmentWrap: {
+    flexDirection: 'row',
+    marginHorizontal: spacing.md,
+    marginBottom: spacing.sm + 2,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.lg,
+    padding: 3,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: borderRadius.md,
+  },
+  segmentBtnActive: {
+    backgroundColor: colors.primary,
+  },
+  segmentText: {
+    color: colors.textMuted,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  segmentTextActive: {
+    color: '#FFF',
+  },
+  bookmarksListHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm + 2,
+  },
+  bookmarksCountMeta: {
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  listSearchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginHorizontal: spacing.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.md,
+    paddingHorizontal: spacing.sm + 4,
+    height: 38,
+  },
+  listSearchInput: {
+    flex: 1,
+    color: colors.text,
+    fontSize: 13.5,
+    paddingVertical: 0,
+  },
+  emptyActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  filterActionBtn: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: borderRadius.round,
+  },
+  filterActionBtnPrimary: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  filterActionText: {
+    color: colors.textSecondary,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  filterActionTextPrimary: {
+    color: '#FFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  filteredFooter: {
+    alignItems: 'center',
+    paddingVertical: spacing.md,
+    gap: spacing.sm,
+  },
+  filteredFooterText: {
+    color: colors.textMuted,
+    fontSize: 12,
   },
 });

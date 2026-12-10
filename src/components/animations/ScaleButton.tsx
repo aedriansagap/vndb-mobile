@@ -1,10 +1,15 @@
 import React, { useRef } from 'react';
 import {
   Animated,
-  TouchableWithoutFeedback,
+  Pressable,
   StyleProp,
   ViewStyle,
+  AccessibilityRole,
+  AccessibilityState,
+  Insets,
 } from 'react-native';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 interface ScaleButtonProps {
   onPress?: () => void;
@@ -12,6 +17,11 @@ interface ScaleButtonProps {
   style?: StyleProp<ViewStyle>;
   activeScale?: number;
   disabled?: boolean;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
+  accessibilityState?: AccessibilityState;
+  hitSlop?: number | Insets;
 }
 
 export const ScaleButton: React.FC<ScaleButtonProps> = ({
@@ -20,6 +30,11 @@ export const ScaleButton: React.FC<ScaleButtonProps> = ({
   style,
   activeScale = 0.96,
   disabled = false,
+  accessibilityRole = 'button',
+  accessibilityLabel,
+  accessibilityHint,
+  accessibilityState,
+  hitSlop,
 }) => {
   const scale = useRef(new Animated.Value(1)).current;
 
@@ -42,21 +57,22 @@ export const ScaleButton: React.FC<ScaleButtonProps> = ({
   };
 
   return (
-    <TouchableWithoutFeedback
+    <AnimatedPressable
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       onPress={disabled ? undefined : onPress}
       disabled={disabled}
-      delayPressIn={0}
+      hitSlop={hitSlop}
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
+      accessibilityState={{ disabled, ...accessibilityState }}
+      style={[
+        style,
+        { transform: [{ scale }], opacity: disabled ? 0.55 : 1 },
+      ]}
     >
-      <Animated.View
-        style={[
-          style,
-          { transform: [{ scale }], opacity: disabled ? 0.55 : 1 },
-        ]}
-      >
-        {children}
-      </Animated.View>
-    </TouchableWithoutFeedback>
+      {children}
+    </AnimatedPressable>
   );
 };

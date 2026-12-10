@@ -44,6 +44,7 @@ import { stripBBCodePreview } from '../components/VndbText';
 import { ScaleButton } from '../components/animations/ScaleButton';
 import { VnGridSkeleton } from '../components/SkeletonLoader';
 import { usePreferences } from '../context/PreferencesContext';
+import { hapticSelection } from '../utils/haptics';
 import {
   formatCompactNumber,
   formatLengthBadge,
@@ -175,6 +176,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             style={styles.heroCard}
             activeScale={0.98}
             onPress={() => handleOpenVn(featuredVn)}
+            accessibilityLabel={`Featured visual novel: ${featuredVn.title}`}
           >
             <SafeImage
               uri={featuredVn.image?.url}
@@ -267,7 +269,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
                 <Text style={styles.quoteLabel}>VNDB Quote</Text>
               </View>
               <TouchableOpacity
-                onPress={() => quoteQuery.refetch()}
+                onPress={() => {
+                  hapticSelection();
+                  quoteQuery.refetch();
+                }}
                 style={styles.quoteRefreshBtn}
                 disabled={quoteQuery.isFetching}
                 hitSlop={8}
@@ -340,7 +345,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
 
         <TouchableOpacity
           style={[styles.sfwButton, blurNsfw && styles.sfwButtonActive]}
-          onPress={toggleBlurNsfw}
+          onPress={() => {
+            hapticSelection();
+            toggleBlurNsfw();
+          }}
           activeOpacity={0.8}
           accessibilityRole="switch"
           accessibilityState={{ checked: blurNsfw }}
@@ -378,8 +386,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
                 key={id}
                 style={[styles.categoryPill, active && styles.categoryPillActive]}
                 onPress={() => {
-                  if (id !== category) setCategory(id);
+                  if (id !== category) {
+                    hapticSelection();
+                    setCategory(id);
+                  }
                 }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${label} visual novels`}
               >
                 <Icon
                   color={active ? '#FFFFFF' : colors.textMuted}
