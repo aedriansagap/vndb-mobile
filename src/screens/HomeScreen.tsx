@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -40,6 +40,7 @@ import {
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { VnCard } from '../components/VnCard';
 import { SafeImage } from '../components/SafeImage';
+import { stripBBCodePreview } from '../components/VndbText';
 import { ScaleButton } from '../components/animations/ScaleButton';
 import { FadeInView } from '../components/animations/FadeInView';
 import { VnGridSkeleton } from '../components/SkeletonLoader';
@@ -69,15 +70,6 @@ const CATEGORIES: {
   { id: 'upcoming', label: 'Upcoming', badge: 'Coming Soon', Icon: Calendar },
 ];
 
-const stripBBCodePreview = (text?: string | null): string => {
-  if (!text) return '';
-  return text
-    .replace(/\[spoiler\][\s\S]*?\[\/spoiler\]/gi, '[spoiler]')
-    .replace(/\[\/?[a-z]+(?:=[^\]]+)?\]/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-};
-
 export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const { blurNsfw, toggleBlurNsfw } = usePreferences();
 
@@ -89,10 +81,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const [stats, setStats] = useState<VndbStats | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(false);
+
+  const categoryAbortRef = useRef<AbortController | null>(null);
+  const quoteAbortRef = useRef<AbortController | null>(null);
 
   const loadCategoryData = useCallback(
     async (
@@ -100,15 +96,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
       pageNum: number,
       isRefresh = false
     ) => {
-      try {
-        if (pageNum === 1 && !isRefresh) setLoading(true);
-        else if (pageNum > 1) setLoadingMore(true);
+      if (pageNum === 1) {
+        categoryAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      if (pageNum === 1) {
+        categoryAbortRef.current = controller;
+      }
 
-        setError(null);
-        const data = await fetchVNsByCategory(targetCategory, pageNum, 21);
+      try {
+        if (pageNum === 1 && !isRefresh) {
+          setLoading(true);
+          setError(null);
+        } else if (pageNum > 1) {
+          setLoadingMore(true);
+        }
+        setLoadMoreError(null);
+
+        const data = await fetchVNsByCategory(
+          targetCategory,
+          pageNum,
+          21,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
 
         if (pageNum === 1) {
           setVns(data.results);
+          setError(null);
         } else {
           setVns((prev) => {
             const seen = new Set(prev.map((v) => v.id));
@@ -120,37 +135,59 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
         setHasMore(Boolean(data.more));
         setPage(pageNum);
       } catch (err: unknown) {
+        if (controller.signal.aborted) return;
         const message =
           err instanceof Error ? err.message : 'Failed to fetch visual novels';
-        setError(message);
+        if (pageNum === 1) {
+          setError(message);
+        } else {
+          setLoadMoreError(message);
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
-        setLoadingMore(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+          setLoadingMore(false);
+        }
       }
     },
     []
   );
 
   const loadQuote = useCallback(async () => {
+    quoteAbortRef.current?.abort();
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
     try {
       setLoadingQuote(true);
-      const q = await fetchRandomQuote();
-      if (q) setQuote(q);
+      const q = await fetchRandomQuote(controller.signal);
+      if (!controller.signal.aborted && q) setQuote(q);
     } catch {
       // Non-critical widget
     } finally {
-      setLoadingQuote(false);
+      if (!controller.signal.aborted) setLoadingQuote(false);
     }
   }, []);
 
   useEffect(() => {
     loadCategoryData(category, 1);
+    return () => {
+      categoryAbortRef.current?.abort();
+    };
   }, [category, loadCategoryData]);
 
   useEffect(() => {
-    fetchVndbStats().then(setStats).catch(() => {});
+    const controller = new AbortController();
+    fetchVndbStats(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setStats(res);
+      })
+      .catch(() => {});
     loadQuote();
+    return () => {
+      controller.abort();
+      quoteAbortRef.current?.abort();
+    };
   }, [loadQuote]);
 
   const handleRefresh = () => {
@@ -160,7 +197,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   };
 
   const loadMore = () => {
-    if (!loadingMore && !loading && hasMore) {
+    if (!loadingMore && !loading && hasMore && !loadMoreError) {
       loadCategoryData(category, page + 1);
     }
   };
@@ -426,11 +463,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               colors={[colors.primary]}
             />
           }
+          ListEmptyComponent={
+            !featuredVn ? (
+              <View style={styles.centerContainer}>
+                <Sparkles color={colors.textSubtle} size={32} />
+                <Text style={styles.errorTitle}>No visual novels found</Text>
+                <Text style={styles.errorText}>
+                  Pull down to refresh or try another category.
+                </Text>
+              </View>
+            ) : null
+          }
           ListFooterComponent={
             loadingMore ? (
               <View style={styles.footerLoader}>
                 <ActivityIndicator size="small" color={colors.primary} />
                 <Text style={styles.footerText}>Loading more titles...</Text>
+              </View>
+            ) : loadMoreError ? (
+              <View style={styles.footerLoader}>
+                <Text style={styles.footerText}>{loadMoreError}</Text>
+                <TouchableOpacity
+                  style={styles.retryBtn}
+                  onPress={() => loadCategoryData(category, page + 1)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading more titles"
+                >
+                  <RefreshCw color={colors.text} size={14} />
+                  <Text style={styles.retryText}>Retry</Text>
+                </TouchableOpacity>
               </View>
             ) : (
               <View style={{ height: spacing.lg }} />

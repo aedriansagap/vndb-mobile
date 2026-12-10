@@ -1,3 +1,5 @@
+import { colors } from '../theme/colors';
+
 const LANGUAGE_MAP: Record<string, string> = {
   ar: 'Arabic',
   eu: 'Basque',
@@ -150,9 +152,9 @@ const LENGTH_MAP: Record<number, { label: string; short: string; range: string }
 };
 
 const DEV_STATUS_MAP: Record<number, { label: string; color: string }> = {
-  0: { label: 'Finished', color: '#10B981' },
-  1: { label: 'In Development', color: '#F59E0B' },
-  2: { label: 'Cancelled', color: '#EF4444' },
+  0: { label: 'Finished', color: colors.success },
+  1: { label: 'In Development', color: colors.warning },
+  2: { label: 'Cancelled', color: colors.error },
 };
 
 const VOICED_MAP: Record<number, string> = {
@@ -218,8 +220,9 @@ export const formatProducerType = (type?: string | null): string | null =>
 
 export const formatMinutes = (minutes?: number | null): string | null => {
   if (!minutes || minutes <= 0) return null;
-  const hours = Math.floor(minutes / 60);
-  const mins = Math.round(minutes % 60);
+  const totalMinutes = Math.round(minutes);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
   if (hours === 0) return `${mins}m`;
   if (mins === 0) return `${hours}h`;
   return `${hours}h ${mins}m`;
@@ -378,13 +381,13 @@ export const formatResolution = (resolution?: string | [number, number] | null):
 export const formatTagCategory = (category?: string): { label: string; color: string } => {
   switch (category) {
     case 'cont':
-      return { label: 'Content', color: '#00E5FF' };
+      return { label: 'Content', color: colors.secondary };
     case 'tech':
-      return { label: 'Technical', color: '#8B5CF6' };
+      return { label: 'Technical', color: colors.accent };
     case 'ero':
-      return { label: 'Sexual', color: '#FF2E93' };
+      return { label: 'Sexual', color: colors.primary };
     default:
-      return { label: 'Tag', color: '#8B8BA3' };
+      return { label: 'Tag', color: colors.textMuted };
   }
 };
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -14,10 +14,11 @@ import {
   Modal,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  AlertCircle,
   BookOpen,
   Clock,
   ExternalLink,
@@ -25,6 +26,7 @@ import {
   EyeOff,
   Key,
   LogOut,
+  RefreshCw,
   Settings,
   Shield,
   SlidersHorizontal,
@@ -36,20 +38,12 @@ import {
 import { CompositeScreenProps } from '@react-navigation/native';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import {
-  AuthInfo,
-  UserInfo,
-  UserLabel,
-  UserListEntry,
-  fetchAuthInfo,
-  fetchUserInfo,
-  fetchUserLabels,
-  fetchUserList,
-} from '../api/vndb';
+import { UserListEntry, fetchUserList } from '../api/vndb';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { SafeImage } from '../components/SafeImage';
 import { ScaleButton } from '../components/animations/ScaleButton';
 import { SpoilerLevel, usePreferences } from '../context/PreferencesContext';
+import { useAuth } from '../context/AuthContext';
 import {
   formatMinutes,
   formatRatingShort,
@@ -62,8 +56,6 @@ type ProfileScreenProps = CompositeScreenProps<
 >;
 
 type ListSort = 'lastmod' | 'vote' | 'rating' | 'title';
-
-const TOKEN_KEY = '@vndb_auth_token';
 
 const LIST_SORTS: { id: ListSort; label: string }[] = [
   { id: 'lastmod', label: 'Recent' },
@@ -93,42 +85,39 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     clearRecentSearches,
   } = usePreferences();
 
+  const {
+    token,
+    authInfo,
+    userInfo,
+    labels,
+    isLoading: authLoading,
+    authError,
+    listRevision,
+    signIn,
+    signOut,
+    refreshProfile,
+    refreshLabels,
+  } = useAuth();
+
   const [tokenInput, setTokenInput] = useState('');
   const [showToken, setShowToken] = useState(false);
-  const [token, setToken] = useState<string | null>(null);
-  const [authInfo, setAuthInfo] = useState<AuthInfo | null>(null);
-  const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
-  const [labels, setLabels] = useState<UserLabel[]>([]);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [submittingLogin, setSubmittingLogin] = useState(false);
+
   const [selectedLabelId, setSelectedLabelId] = useState<number | null>(null);
   const [listSort, setListSort] = useState<ListSort>('lastmod');
 
   const [userList, setUserList] = useState<UserListEntry[]>([]);
-  const [loading, setLoading] = useState(true);
   const [loadingList, setLoadingList] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const [prefsModalVisible, setPrefsModalVisible] = useState(false);
-
-  const loadToken = useCallback(async () => {
-    try {
-      const storedToken = await AsyncStorage.getItem(TOKEN_KEY);
-      if (storedToken) {
-        setToken(storedToken);
-      } else {
-        setLoading(false);
-      }
-    } catch {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadToken();
-  }, [loadToken]);
+  const listAbortRef = useRef<AbortController | null>(null);
 
   const loadListPage = useCallback(
     async (
@@ -139,9 +128,22 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
       sort: ListSort,
       isRefresh = false
     ) => {
+      if (pageNum === 1) {
+        listAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      if (pageNum === 1) {
+        listAbortRef.current = controller;
+      }
+
       try {
-        if (pageNum === 1 && !isRefresh) setLoadingList(true);
-        else if (pageNum > 1) setLoadingMore(true);
+        if (pageNum === 1 && !isRefresh) {
+          setLoadingList(true);
+          setListError(null);
+        } else if (pageNum > 1) {
+          setLoadingMore(true);
+        }
+        setLoadMoreError(null);
 
         const data = await fetchUserList(activeToken, userId, {
           page: pageNum,
@@ -149,10 +151,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           labelId,
           sort,
           reverse: sort !== 'title',
+          signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
 
         if (pageNum === 1) {
           setUserList(data.results || []);
+          setListError(null);
         } else {
           setUserList((prev) => {
             const seen = new Set(prev.map((x) => x.id));
@@ -164,102 +169,95 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         }
         setHasMore(Boolean(data.more));
         setPage(pageNum);
-      } catch {
-        // Keep current state on transient failure
+      } catch (err: unknown) {
+        if (controller.signal.aborted) return;
+        const message =
+          err instanceof Error ? err.message : 'Failed to load your VN list.';
+        if (pageNum === 1) {
+          setListError(message);
+        } else {
+          setLoadMoreError(message);
+        }
       } finally {
-        setLoadingList(false);
-        setLoadingMore(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoadingList(false);
+          setLoadingMore(false);
+          setRefreshing(false);
+        }
       }
     },
     []
   );
 
-  const loadProfileData = useCallback(
-    async (activeToken: string) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const info = await fetchAuthInfo(activeToken);
-        setAuthInfo(info);
-
-        const [uInfo, uLabels] = await Promise.all([
-          fetchUserInfo(info.id).catch(() => null),
-          fetchUserLabels(activeToken, info.id).catch(() => []),
-        ]);
-        setUserInfo(uInfo);
-        setLabels(uLabels.filter((l) => l.id !== 0));
-
-        await loadListPage(activeToken, info.id, 1, null, 'lastmod');
-      } catch (e: unknown) {
-        const msg =
-          e instanceof Error ? e.message : 'Failed to authenticate token';
-        setError(msg);
-        await AsyncStorage.removeItem(TOKEN_KEY);
-        setToken(null);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [loadListPage]
-  );
-
+  // Fetch list once authInfo is ready and whenever filter, sort, or remote listRevision changes
   useEffect(() => {
-    if (token) {
-      loadProfileData(token);
+    if (!token || !authInfo?.id) {
+      setUserList([]);
+      setListError(null);
+      return;
     }
-  }, [token, loadProfileData]);
-
-  // Refetch list when label filter or sort changes
-  useEffect(() => {
-    if (token && authInfo?.id && !loading) {
-      loadListPage(token, authInfo.id, 1, selectedLabelId, listSort);
-    }
-  }, [selectedLabelId, listSort, token, authInfo?.id, loading, loadListPage]);
+    loadListPage(token, authInfo.id, 1, selectedLabelId, listSort);
+    return () => {
+      listAbortRef.current?.abort();
+    };
+  }, [token, authInfo?.id, selectedLabelId, listSort, listRevision, loadListPage]);
 
   const handleLogin = async () => {
     const cleaned = tokenInput.trim();
     if (!cleaned) return;
-    setLoading(true);
-    setError(null);
+    setSubmittingLogin(true);
+    setLoginError(null);
     try {
-      await fetchAuthInfo(cleaned);
-      await AsyncStorage.setItem(TOKEN_KEY, cleaned);
-      setToken(cleaned);
-    } catch {
-      setError(
-        'Invalid token. Generate a personal access token at vndb.org/u/tokens.'
+      await signIn(cleaned);
+      setTokenInput('');
+    } catch (err: unknown) {
+      setLoginError(
+        err instanceof Error
+          ? err.message
+          : 'Invalid token. Generate a personal access token at vndb.org/u/tokens.'
       );
-      setLoading(false);
+    } finally {
+      setSubmittingLogin(false);
     }
   };
 
   const handleLogout = async () => {
-    await AsyncStorage.removeItem(TOKEN_KEY);
-    setToken(null);
-    setAuthInfo(null);
-    setUserInfo(null);
-    setLabels([]);
+    listAbortRef.current?.abort();
+    await signOut();
     setUserList([]);
     setSelectedLabelId(null);
     setTokenInput('');
+    setLoginError(null);
+    setListError(null);
   };
 
   const handleRefresh = () => {
-    if (!token || !authInfo?.id) return;
+    if (!token) return;
+    if (!authInfo?.id) {
+      refreshProfile();
+      return;
+    }
     setRefreshing(true);
-    fetchUserLabels(token, authInfo.id)
-      .then((res) => setLabels(res.filter((l) => l.id !== 0)))
-      .catch(() => {});
+    refreshLabels();
     loadListPage(token, authInfo.id, 1, selectedLabelId, listSort, true);
   };
 
   const handleLoadMore = () => {
-    if (!token || !authInfo?.id || loadingMore || loadingList || !hasMore) {
+    if (
+      !token ||
+      !authInfo?.id ||
+      loadingMore ||
+      loadingList ||
+      !hasMore ||
+      loadMoreError
+    ) {
       return;
     }
     loadListPage(token, authInfo.id, page + 1, selectedLabelId, listSort);
   };
+
+  const loading = authLoading && !authInfo && !authError;
+  const error = loginError || authError;
 
   const summaryStats = useMemo(() => {
     const votedEntries = userList.filter(
@@ -429,11 +427,16 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
               {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
               <TouchableOpacity
-                style={styles.loginButton}
+                style={[styles.loginButton, submittingLogin && { opacity: 0.65 }]}
                 onPress={handleLogin}
+                disabled={submittingLogin}
                 activeOpacity={0.85}
               >
-                <Text style={styles.loginButtonText}>Sign In with Token</Text>
+                {submittingLogin ? (
+                  <ActivityIndicator size="small" color={colors.text} />
+                ) : (
+                  <Text style={styles.loginButtonText}>Sign In with Token</Text>
+                )}
               </TouchableOpacity>
 
               <Text style={styles.tokenTip}>
@@ -446,6 +449,42 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
             {renderPreferencesContent()}
           </ScrollView>
         </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
+  }
+
+  // Saved token exists, but account fetch failed transiently (e.g. offline) — keep token & offer retry!
+  if (!authInfo && authError) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <View style={styles.centerContainer}>
+          <AlertCircle color={colors.warning} size={36} />
+          <Text style={styles.emptyTitle}>Could not connect to VNDB</Text>
+          <Text style={styles.emptyText} selectable>
+            {authError}
+          </Text>
+          <TouchableOpacity
+            style={styles.loginButton}
+            onPress={refreshProfile}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading VNDB profile"
+          >
+            <RefreshCw color={colors.text} size={15} />
+            <Text style={styles.loginButtonText}>Retry Connection</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.clearHistoryBtn}
+            onPress={handleLogout}
+            accessibilityRole="button"
+            accessibilityLabel="Sign out"
+          >
+            <LogOut color={colors.error} size={14} />
+            <Text style={[styles.clearHistoryText, { color: colors.error }]}>
+              Sign Out
+            </Text>
+          </TouchableOpacity>
+        </View>
       </SafeAreaView>
     );
   }
@@ -464,11 +503,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
             <Text style={styles.avatarText}>{initials}</Text>
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
+            <Text style={styles.headerTitle} numberOfLines={1} selectable>
               {authInfo?.username || 'VNDB User'}
             </Text>
             <View style={styles.permRow}>
-              <Text style={styles.userIdText}>{authInfo?.id}</Text>
+              <Text style={styles.userIdText} selectable>
+                {authInfo?.id}
+              </Text>
               {(authInfo?.permissions || []).map((perm) => (
                 <View key={perm} style={styles.permPill}>
                   <Text style={styles.permText}>{perm}</Text>
@@ -482,12 +523,16 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           <TouchableOpacity
             style={styles.iconBtn}
             onPress={() => setPrefsModalVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Open app preferences"
           >
             <Settings color={colors.textSecondary} size={19} />
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.iconBtn, styles.logoutBtn]}
             onPress={handleLogout}
+            accessibilityRole="button"
+            accessibilityLabel="Sign out of VNDB"
           >
             <LogOut color={colors.error} size={18} />
           </TouchableOpacity>
@@ -602,6 +647,25 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         <View style={styles.centerContainer}>
           <ActivityIndicator size="large" color={colors.primary} />
         </View>
+      ) : listError && userList.length === 0 ? (
+        <View style={styles.centerContainer}>
+          <AlertCircle color={colors.error} size={34} />
+          <Text style={styles.emptyTitle}>Could not load list</Text>
+          <Text style={styles.emptyText} selectable>
+            {listError}
+          </Text>
+          <TouchableOpacity
+            style={styles.loginButton}
+            onPress={() =>
+              token &&
+              authInfo?.id &&
+              loadListPage(token, authInfo.id, 1, selectedLabelId, listSort)
+            }
+          >
+            <RefreshCw color={colors.text} size={15} />
+            <Text style={styles.loginButtonText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
       ) : userList.length === 0 ? (
         <View style={styles.centerContainer}>
           <BookOpen color={colors.textSubtle} size={34} />
@@ -633,6 +697,27 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
               <View style={{ paddingVertical: spacing.md, alignItems: 'center' }}>
                 <ActivityIndicator size="small" color={colors.primary} />
               </View>
+            ) : loadMoreError ? (
+              <View style={{ paddingVertical: spacing.md, alignItems: 'center', gap: spacing.xs }}>
+                <Text style={styles.emptyText}>{loadMoreError}</Text>
+                <TouchableOpacity
+                  style={styles.clearHistoryBtn}
+                  onPress={() =>
+                    token &&
+                    authInfo?.id &&
+                    loadListPage(
+                      token,
+                      authInfo.id,
+                      page + 1,
+                      selectedLabelId,
+                      listSort
+                    )
+                  }
+                >
+                  <RefreshCw color={colors.primary} size={13} />
+                  <Text style={styles.clearHistoryText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
             ) : (
               <View style={{ height: spacing.lg }} />
             )
@@ -645,11 +730,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
               <ScaleButton
                 style={styles.listItem}
                 activeScale={0.98}
-                onPress={() => {
-                  if (vn) {
-                    navigation.navigate('Details', { vn, vnId: vn.id });
-                  }
-                }}
+                onPress={() =>
+                  navigation.navigate('Details', {
+                    vn: vn || undefined,
+                    vnId: vn?.id || item.id,
+                  })
+                }
               >
                 <SafeImage
                   uri={vn?.image?.thumbnail || vn?.image?.url}
@@ -736,6 +822,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         onRequestClose={() => setPrefsModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setPrefsModalVisible(false)}
+          />
           <View
             style={[
               styles.modalSheet,
@@ -747,6 +837,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
               <TouchableOpacity
                 style={styles.modalClose}
                 onPress={() => setPrefsModalVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Close preferences"
               >
                 <X color={colors.text} size={20} />
               </TouchableOpacity>
@@ -857,10 +949,13 @@ const styles = StyleSheet.create({
   },
   loginButton: {
     width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
     backgroundColor: colors.primary,
     paddingVertical: 14,
     borderRadius: borderRadius.md,
-    alignItems: 'center',
   },
   loginButtonText: {
     color: '#FFF',

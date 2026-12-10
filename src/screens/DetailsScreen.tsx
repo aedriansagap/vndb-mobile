@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,11 +10,13 @@ import {
   Share,
   TextInput,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  AlertCircle,
   ArrowLeft,
   Calendar,
   Clock,
@@ -22,6 +24,7 @@ import {
   Globe,
   Mic,
   Quote as QuoteIcon,
+  RefreshCw,
   Share2,
   Star,
   Trash2,
@@ -40,7 +43,6 @@ import {
   Release,
   VNDetail,
   deleteUserListEntry,
-  fetchAuthInfo,
   fetchUserListEntry,
   fetchVNCharacters,
   fetchVNDetails,
@@ -56,6 +58,7 @@ import { VndbText } from '../components/VndbText';
 import { LightboxModal } from '../components/LightboxModal';
 import { SkeletonBox } from '../components/SkeletonLoader';
 import { SpoilerLevel, usePreferences } from '../context/PreferencesContext';
+import { useAuth } from '../context/AuthContext';
 import {
   formatCharacterRole,
   formatCompactNumber,
@@ -100,6 +103,13 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const { defaultSpoilerLevel, blurNsfw } = usePreferences();
+  const {
+    token: authToken,
+    authInfo,
+    canWriteList,
+    bumpListRevision,
+    refreshLabels,
+  } = useAuth();
 
   const initialVn = route.params.vn;
   const vnId = route.params.vnId || initialVn?.id || '';
@@ -108,6 +118,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     initialVn ? { ...initialVn } : null
   );
   const [loadingDetail, setLoadingDetail] = useState(true);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [activeTab, setActiveTab] = useState<DetailTab>('Overview');
 
   const [characters, setCharacters] = useState<Character[]>([]);
@@ -141,8 +153,6 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const [lightboxIndex, setLightboxIndex] = useState(0);
 
   // User list management
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [canWriteList, setCanWriteList] = useState(false);
   const [inUserList, setInUserList] = useState(false);
   const [userVote, setUserVote] = useState<number | null>(null);
   const [userLabels, setUserLabels] = useState<number[]>([]);
@@ -150,87 +160,148 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const [savedNotes, setSavedNotes] = useState('');
   const [isUpdatingList, setIsUpdatingList] = useState(false);
   const [listFeedback, setListFeedback] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
+
+  // Reset per-VN state whenever vnId changes
+  useEffect(() => {
+    setDetail(initialVn ? { ...initialVn } : null);
+    setDetailError(null);
+    setActiveTab('Overview');
+    setCharacters([]);
+    setCharPage(1);
+    setHasMoreChars(false);
+    setReleases([]);
+    setQuotes([]);
+    setSynopsisExpanded(false);
+    setAliasesExpanded(false);
+    setInUserList(false);
+    setUserVote(null);
+    setUserLabels([]);
+    setUserNotes('');
+    setSavedNotes('');
+  }, [vnId, initialVn]);
 
   useEffect(() => {
     if (!vnId) return;
 
-    let mounted = true;
+    const controller = new AbortController();
     setLoadingDetail(true);
+    setDetailError(null);
     setLoadingChars(true);
     setLoadingReleases(true);
 
     // 1. Full VN details
-    fetchVNDetails(vnId)
+    fetchVNDetails(vnId, controller.signal)
       .then((res) => {
-        if (mounted && res) setDetail(res);
+        if (!controller.signal.aborted && res) setDetail(res);
       })
-      .catch(() => {})
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setDetailError(
+          err instanceof Error ? err.message : 'Failed to load visual novel details'
+        );
+      })
       .finally(() => {
-        if (mounted) setLoadingDetail(false);
+        if (!controller.signal.aborted) setLoadingDetail(false);
       });
 
     // 2. Characters
-    fetchVNCharacters(vnId, 1)
+    fetchVNCharacters(vnId, 1, controller.signal)
       .then((data) => {
-        if (!mounted) return;
+        if (controller.signal.aborted) return;
         setCharacters(data.results);
         setHasMoreChars(Boolean(data.more));
         setCharPage(1);
       })
       .catch(() => {})
       .finally(() => {
-        if (mounted) setLoadingChars(false);
+        if (!controller.signal.aborted) setLoadingChars(false);
       });
 
     // 3. Releases
-    fetchVNReleases(vnId, 1)
+    fetchVNReleases(vnId, 1, controller.signal)
       .then((data) => {
-        if (mounted) setReleases(data.results);
+        if (!controller.signal.aborted) setReleases(data.results);
       })
       .catch(() => {})
       .finally(() => {
-        if (mounted) setLoadingReleases(false);
+        if (!controller.signal.aborted) setLoadingReleases(false);
       });
 
     // 4. Community Quotes
-    fetchVNQuotes(vnId)
+    fetchVNQuotes(vnId, controller.signal)
       .then((data) => {
-        if (mounted) setQuotes(data.results);
-      })
-      .catch(() => {});
-
-    // 5. User list state if logged in
-    AsyncStorage.getItem('@vndb_auth_token')
-      .then((token) => {
-        if (!token || !mounted) return;
-        setAuthToken(token);
-        return fetchAuthInfo(token).then((info) => {
-          if (!mounted) return;
-          setCanWriteList(info.permissions?.includes('listwrite') ?? true);
-          return fetchUserListEntry(token, info.id, vnId).then((listData) => {
-            if (!mounted) return;
-            if (listData.results && listData.results.length > 0) {
-              const entry = listData.results[0];
-              setInUserList(true);
-              setUserVote(entry.vote ?? null);
-              setUserLabels(entry.labels ? entry.labels.map((l) => l.id) : []);
-              setUserNotes(entry.notes || '');
-              setSavedNotes(entry.notes || '');
-            }
-          });
-        });
+        if (!controller.signal.aborted) setQuotes(data.results);
       })
       .catch(() => {});
 
     return () => {
-      mounted = false;
+      controller.abort();
     };
-  }, [vnId]);
+  }, [vnId, reloadTick]);
+
+  // Reactive user list entry load — automatically syncs if user logs in via ProfileTab
+  useEffect(() => {
+    if (!vnId || !authToken || !authInfo?.id) {
+      setInUserList(false);
+      setUserVote(null);
+      setUserLabels([]);
+      setUserNotes('');
+      setSavedNotes('');
+      return;
+    }
+
+    const controller = new AbortController();
+    fetchUserListEntry(authToken, authInfo.id, vnId, controller.signal)
+      .then((listData) => {
+        if (controller.signal.aborted) return;
+        if (listData.results && listData.results.length > 0) {
+          const entry = listData.results[0];
+          setInUserList(true);
+          setUserVote(entry.vote ?? null);
+          setUserLabels(entry.labels ? entry.labels.map((l) => l.id) : []);
+          setUserNotes(entry.notes || '');
+          setSavedNotes(entry.notes || '');
+        } else {
+          setInUserList(false);
+          setUserVote(null);
+          setUserLabels([]);
+          setUserNotes('');
+          setSavedNotes('');
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      controller.abort();
+    };
+  }, [vnId, authToken, authInfo?.id]);
 
   const showTempFeedback = useCallback((msg: string) => {
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
     setListFeedback(msg);
-    setTimeout(() => setListFeedback(null), 2200);
+    feedbackTimerRef.current = setTimeout(() => {
+      setListFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 2200);
   }, []);
+
+  const handleVndbLink = useCallback(
+    (target: { type: 'vn' | 'character'; id: string }) => {
+      if (target.type === 'vn') {
+        if (target.id !== vnId) navigation.push('Details', { vnId: target.id });
+      } else {
+        navigation.push('CharacterDetails', { characterId: target.id });
+      }
+    },
+    [navigation, vnId]
+  );
 
   const handleLoadMoreChars = async () => {
     if (loadingMoreChars || !hasMoreChars || !vnId) return;
@@ -271,6 +342,11 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     labelToggle?: number
   ) => {
     if (!authToken || !vnId) return;
+    // Avoid creating a blank VNDB entry when clearing a vote that is already null on an unlisted VN
+    if (vote === null && !labelToggle && !inUserList && userVote === null) {
+      return;
+    }
+
     setIsUpdatingList(true);
 
     let newLabels = [...userLabels];
@@ -307,6 +383,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       setInUserList(true);
       setUserVote(targetVote);
       setUserLabels(newLabels);
+      bumpListRevision();
+      refreshLabels();
       showTempFeedback('List updated');
     } catch {
       showTempFeedback('Update failed — check listwrite permission');
@@ -323,6 +401,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       await updateUserList(authToken, vnId, { notes: cleaned || null });
       setInUserList(true);
       setSavedNotes(cleaned);
+      bumpListRevision();
       showTempFeedback('Notes saved');
     } catch {
       showTempFeedback('Failed to save notes');
@@ -331,35 +410,48 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
     }
   };
 
+  const performDeleteFromList = async () => {
+    if (!authToken || !vnId) return;
+    setIsUpdatingList(true);
+    try {
+      await deleteUserListEntry(authToken, vnId);
+      setInUserList(false);
+      setUserVote(null);
+      setUserLabels([]);
+      setUserNotes('');
+      setSavedNotes('');
+      bumpListRevision();
+      refreshLabels();
+      showTempFeedback('Removed from list');
+    } catch {
+      showTempFeedback('Failed to remove entry');
+    } finally {
+      setIsUpdatingList(false);
+    }
+  };
+
   const handleDeleteFromList = () => {
     if (!authToken || !vnId) return;
-    Alert.alert(
-      'Remove from List',
-      `Remove "${detail?.title || 'this VN'}" from your VNDB list?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            setIsUpdatingList(true);
-            try {
-              await deleteUserListEntry(authToken, vnId);
-              setInUserList(false);
-              setUserVote(null);
-              setUserLabels([]);
-              setUserNotes('');
-              setSavedNotes('');
-              showTempFeedback('Removed from list');
-            } catch {
-              showTempFeedback('Failed to remove entry');
-            } finally {
-              setIsUpdatingList(false);
-            }
-          },
-        },
-      ]
-    );
+    const message = `Remove "${detail?.title || 'this VN'}" from your VNDB list?`;
+    if (Platform.OS === 'web') {
+      const confirmed =
+        typeof globalThis.confirm === 'function'
+          ? globalThis.confirm(message)
+          : true;
+      if (confirmed) {
+        performDeleteFromList();
+      }
+      return;
+    }
+
+    Alert.alert('Remove from List', message, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: performDeleteFromList,
+      },
+    ]);
   };
 
   // Map Character ID -> Voice Actor(s) from VN's `va` field
@@ -475,7 +567,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       label: 'Staff',
       count:
         (detail?.staff?.length || 0) + (detail?.va?.length || 0) > 0
-          ? (detail?.staff?.length || 0)
+          ? detail?.staff?.length || detail?.va?.length
           : undefined,
     },
     {
@@ -501,6 +593,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.cardTitleRow}>
               <Bookmark color={colors.primary} size={17} />
               <Text style={styles.cardTitle}>My List</Text>
+              {authInfo && !canWriteList && (
+                <Text style={styles.readOnlyBadge}>Read-only</Text>
+              )}
             </View>
             <View style={styles.cardHeaderRight}>
               {listFeedback ? (
@@ -512,6 +607,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   disabled={isUpdatingList}
                   style={styles.deleteIconBtn}
                   hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove visual novel from list"
                 >
                   <Trash2 color={colors.error} size={16} />
                 </TouchableOpacity>
@@ -651,6 +748,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           <VndbText
             text={detail?.description}
             numberOfLines={synopsisExpanded ? undefined : 7}
+            onNavigateVndbLink={handleVndbLink}
           />
           {detail?.description && detail.description.length > 300 && (
             <TouchableOpacity
@@ -719,7 +817,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>VNDB ID</Text>
-            <Text style={styles.infoValueMono}>{vnId}</Text>
+            <Text style={styles.infoValueMono} selectable>
+              {vnId}
+            </Text>
           </View>
 
           {detail?.olang && (
@@ -1548,10 +1648,14 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   );
 
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <ScrollView
         bounces={false}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: spacing.xxl + insets.bottom }}
       >
         {/* Atmospheric Backdrop */}
@@ -1563,6 +1667,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             style={styles.backdropImage}
           />
           <LinearGradient
+            pointerEvents="none"
             colors={[
               'rgba(9, 9, 15, 0.35)',
               'rgba(9, 9, 15, 0.78)',
@@ -1583,6 +1688,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               style={styles.circleBtn}
               onPress={() => navigation.goBack()}
               activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
             >
               <ArrowLeft color={colors.text} size={22} />
             </TouchableOpacity>
@@ -1592,6 +1699,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 style={styles.circleBtn}
                 onPress={handleShare}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Share visual novel"
               >
                 <Share2 color={colors.text} size={19} />
               </TouchableOpacity>
@@ -1599,6 +1708,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 style={styles.circleBtn}
                 onPress={handleOpenVndb}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Open visual novel on VNDB"
               >
                 <ExternalLink color={colors.text} size={19} />
               </TouchableOpacity>
@@ -1606,6 +1717,25 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           </View>
         </View>
 
+        {detailError && !detail ? (
+          <View style={styles.errorCard}>
+            <AlertCircle color={colors.error} size={32} />
+            <Text style={styles.errorTitle}>Unable to load visual novel</Text>
+            <Text style={styles.errorText} selectable>
+              {detailError}
+            </Text>
+            <TouchableOpacity
+              style={styles.retryBtn}
+              onPress={() => setReloadTick((t) => t + 1)}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading visual novel"
+            >
+              <RefreshCw color={colors.text} size={15} />
+              <Text style={styles.retryText}>Try Again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+        <>
         {/* Poster + Title Lockup */}
         <View style={styles.heroLockup}>
           <View style={styles.posterWrap}>
@@ -1644,9 +1774,11 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
             {detail ? (
               <>
-                <Text style={styles.title}>{detail.title}</Text>
+                <Text style={styles.title} selectable>
+                  {detail.title}
+                </Text>
                 {detail.alttitle ? (
-                  <Text style={styles.altTitle} numberOfLines={2}>
+                  <Text style={styles.altTitle} numberOfLines={2} selectable>
                     {detail.alttitle}
                   </Text>
                 ) : null}
@@ -1687,7 +1819,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.statValueRow}>
               <Clock color={colors.secondary} size={13} />
               <Text style={styles.statValue} numberOfLines={1}>
-                {lengthInfo.primary}
+                {detail ? lengthInfo.primary : '—'}
               </Text>
             </View>
             <Text style={styles.statLabel} numberOfLines={1}>
@@ -1701,11 +1833,15 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.statValueRow}>
               <Calendar color={colors.primary} size={13} />
               <Text style={styles.statValue} numberOfLines={1}>
-                {detail?.released ? detail.released.slice(0, 4) : 'TBA'}
+                {!detail
+                  ? '—'
+                  : detail.released
+                  ? detail.released.slice(0, 4)
+                  : 'TBA'}
               </Text>
             </View>
             <Text style={styles.statLabel} numberOfLines={1}>
-              {formatReleaseDate(detail?.released)}
+              {detail ? formatReleaseDate(detail.released) : 'Release'}
             </Text>
           </View>
 
@@ -1715,7 +1851,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <View style={styles.statValueRow}>
               <Globe color={colors.accent} size={13} />
               <Text style={styles.statValue}>
-                {detail?.languages?.length || 1}
+                {detail?.languages?.length ? detail.languages.length : '—'}
               </Text>
             </View>
             <Text style={styles.statLabel} numberOfLines={1}>
@@ -1773,6 +1909,8 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           {activeTab === 'Staff' && renderStaff()}
           {activeTab === 'Related' && renderRelated()}
         </FadeInView>
+        </>
+        )}
       </ScrollView>
 
       {/* Fullscreen Screenshot Lightbox */}
@@ -1783,7 +1921,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
         onChangeIndex={setLightboxIndex}
         onClose={() => setLightboxVisible(false)}
       />
-    </View>
+    </KeyboardAvoidingView>
   );
 };
 
@@ -2722,5 +2860,48 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     textAlign: 'center',
     paddingVertical: spacing.xl,
+  },
+  readOnlyBadge: {
+    color: colors.warning,
+    backgroundColor: colors.warningMuted,
+    fontSize: 10.5,
+    fontWeight: '700',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: borderRadius.xs,
+    overflow: 'hidden',
+  },
+  errorCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xl,
+    gap: spacing.sm,
+  },
+  errorTitle: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  errorText: {
+    color: colors.textMuted,
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    marginTop: spacing.xs,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.md + 4,
+    paddingVertical: 10,
+    borderRadius: borderRadius.round,
+  },
+  retryText: {
+    color: colors.text,
+    fontSize: 13.5,
+    fontWeight: '700',
   },
 });

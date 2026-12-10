@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Text, Linking, StyleSheet, StyleProp, TextStyle } from 'react-native';
 import { colors } from '../theme/colors';
 
@@ -20,80 +20,204 @@ interface BBNode {
   children?: BBNode[];
 }
 
-const TAG_REGEX =
-  /\[(b|i|u|s|code|quote|raw|spoiler|url(?:=[^\]]+)?)\]([\s\S]*?)\[\/(b|i|u|s|code|quote|raw|spoiler|url)\]/gi;
+const SUPPORTED_TAGS = new Set([
+  'b',
+  'i',
+  'u',
+  's',
+  'code',
+  'quote',
+  'raw',
+  'spoiler',
+  'url',
+]);
 
-function parseVndbBBCode(input: string, depth = 0): BBNode[] {
+const TAG_TOKEN_REGEX =
+  /\[(\/?)(b|i|u|s|code|quote|raw|spoiler|url)(?:=([^\]]*))?\]/gi;
+
+const TAG_TYPE_MAP: Record<string, TokenType> = {
+  b: 'bold',
+  i: 'italic',
+  u: 'underline',
+  s: 'strike',
+  code: 'code',
+  quote: 'quote',
+  spoiler: 'spoiler',
+  url: 'url',
+};
+
+interface StackFrame {
+  tagName: string;
+  attr?: string;
+  rawOpen: string;
+  children: BBNode[];
+}
+
+/**
+ * Stack-based VNDB BBCode parser that safely preserves nested formatting
+ * inside [spoiler] and [url] blocks without leaking hidden spoiler text.
+ */
+export function parseVndbBBCode(input: string): BBNode[] {
   if (!input) return [];
-  if (depth > 4) {
-    return [{ type: 'text', content: input.replace(/\[\/?[a-z]+(?:=[^\]]+)?\]/gi, '') }];
-  }
 
-  const nodes: BBNode[] = [];
-  let lastIndex = 0;
+  const root: BBNode[] = [];
+  const stack: StackFrame[] = [];
+  const currentChildren = () =>
+    stack.length > 0 ? stack[stack.length - 1].children : root;
+
+  const pushText = (value: string) => {
+    if (!value) return;
+    currentChildren().push({ type: 'text', content: value });
+  };
+
+  let cursor = 0;
+  let inRaw = false;
+  let rawStart = 0;
+
+  const regex = new RegExp(TAG_TOKEN_REGEX.source, 'gi');
   let match: RegExpExecArray | null;
-  const regex = new RegExp(TAG_REGEX.source, 'gi');
 
   while ((match = regex.exec(input)) !== null) {
-    const [fullMatch, openTagRaw, innerContent, closeTagRaw] = match;
-    const openName = openTagRaw.split('=')[0].toLowerCase();
-    const closeName = closeTagRaw.toLowerCase();
+    const [fullMatch, slash, nameRaw, attrRaw] = match;
+    const tagName = nameRaw.toLowerCase();
+    const isClosing = slash === '/';
 
-    if (openName !== closeName) {
+    if (!SUPPORTED_TAGS.has(tagName)) continue;
+
+    // Inside [raw]...[/raw], treat everything verbatim until [/raw]
+    if (inRaw) {
+      if (isClosing && tagName === 'raw') {
+        pushText(input.slice(rawStart, match.index));
+        inRaw = false;
+        cursor = match.index + fullMatch.length;
+      }
       continue;
     }
 
-    if (match.index > lastIndex) {
-      nodes.push({
-        type: 'text',
-        content: input.slice(lastIndex, match.index),
-      });
+    if (match.index > cursor) {
+      pushText(input.slice(cursor, match.index));
     }
 
-    if (openName === 'raw') {
-      nodes.push({ type: 'text', content: innerContent });
-    } else if (openName === 'url') {
-      const eqIdx = openTagRaw.indexOf('=');
-      const href = eqIdx !== -1 ? openTagRaw.slice(eqIdx + 1).trim() : innerContent.trim();
-      const label = innerContent.trim() || href;
-      nodes.push({
-        type: 'url',
-        content: label,
-        href,
-      });
-    } else if (openName === 'spoiler') {
-      nodes.push({
-        type: 'spoiler',
-        content: innerContent,
-        children: parseVndbBBCode(innerContent, depth + 1),
-      });
+    if (!isClosing) {
+      if (tagName === 'raw') {
+        inRaw = true;
+        rawStart = match.index + fullMatch.length;
+        cursor = rawStart;
+        continue;
+      }
+
+      // Limit nesting depth to avoid pathological inputs
+      if (stack.length >= 6) {
+        pushText(fullMatch);
+      } else {
+        stack.push({
+          tagName,
+          attr: attrRaw?.trim(),
+          rawOpen: fullMatch,
+          children: [],
+        });
+      }
     } else {
-      const typeMap: Record<string, TokenType> = {
-        b: 'bold',
-        i: 'italic',
-        u: 'underline',
-        s: 'strike',
-        code: 'code',
-        quote: 'quote',
-      };
-      nodes.push({
-        type: typeMap[openName] || 'text',
-        content: innerContent,
-        children: parseVndbBBCode(innerContent, depth + 1),
-      });
+      // Find the closest matching open frame on the stack
+      let matchIdx = -1;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tagName === tagName) {
+          matchIdx = i;
+          break;
+        }
+      }
+
+      if (matchIdx === -1) {
+        // Unmatched closing tag — drop stray tag marker cleanly
+        cursor = match.index + fullMatch.length;
+        continue;
+      }
+
+      // Auto-close any unclosed inner frames cleanly into their parent
+      while (stack.length - 1 > matchIdx) {
+        const unclosed = stack.pop()!;
+        const parent = currentChildren();
+        parent.push(frameToNode(unclosed));
+      }
+
+      const closed = stack.pop()!;
+      currentChildren().push(frameToNode(closed));
     }
 
-    lastIndex = match.index + fullMatch.length;
+    cursor = match.index + fullMatch.length;
   }
 
-  if (lastIndex < input.length) {
-    nodes.push({
-      type: 'text',
-      content: input.slice(lastIndex),
-    });
+  if (inRaw) {
+    pushText(input.slice(rawStart));
+  } else if (cursor < input.length) {
+    pushText(input.slice(cursor));
   }
 
-  return nodes;
+  // Flush any unclosed frames so spoilers remain safely wrapped even if [/spoiler] is missing
+  while (stack.length > 0) {
+    const unclosed = stack.pop()!;
+    currentChildren().push(frameToNode(unclosed));
+  }
+
+  return root;
+}
+
+function flattenText(nodes: BBNode[]): string {
+  return nodes
+    .map((n) => (n.children ? flattenText(n.children) : n.content))
+    .join('');
+}
+
+function frameToNode(frame: StackFrame): BBNode {
+  if (frame.tagName === 'url') {
+    const plain = flattenText(frame.children).trim();
+    const href = frame.attr || plain;
+    return {
+      type: 'url',
+      content: plain || href,
+      href,
+      children: frame.children.length > 0 ? frame.children : undefined,
+    };
+  }
+
+  return {
+    type: TAG_TYPE_MAP[frame.tagName] || 'text',
+    content: flattenText(frame.children),
+    children: frame.children,
+  };
+}
+
+/**
+ * Strips BBCode for single/two-line previews while safely redacting nested
+ * [spoiler]...[/spoiler] blocks so spoilers never leak in spotlight synopses.
+ */
+export function stripBBCodePreview(text?: string | null): string {
+  if (!text) return '';
+  const ast = parseVndbBBCode(text.replace(/\r\n/g, '\n').trim());
+  const renderPlain = (nodes: BBNode[]): string =>
+    nodes
+      .map((n) => {
+        if (n.type === 'spoiler') return '[spoiler]';
+        if (n.children && n.children.length > 0) return renderPlain(n.children);
+        return n.content;
+      })
+      .join('');
+  return renderPlain(ast).replace(/\s+/g, ' ').trim();
+}
+
+export function parseInternalVndbLink(
+  rawHref?: string
+): { type: 'vn' | 'character'; id: string } | null {
+  if (!rawHref) return null;
+  const trimmed = rawHref.trim();
+  const match = trimmed.match(
+    /^(?:https?:\/\/(?:www\.)?vndb\.org)?\/([vc]\d+)(?:[/?#].*)?$/i
+  );
+  if (!match) return null;
+  const id = match[1].toLowerCase();
+  return id.startsWith('v')
+    ? { type: 'vn', id }
+    : { type: 'character', id };
 }
 
 interface VndbTextProps {
@@ -101,6 +225,7 @@ interface VndbTextProps {
   style?: StyleProp<TextStyle>;
   numberOfLines?: number;
   fallback?: string;
+  onNavigateVndbLink?: (target: { type: 'vn' | 'character'; id: string }) => void;
 }
 
 export const VndbText: React.FC<VndbTextProps> = ({
@@ -108,13 +233,21 @@ export const VndbText: React.FC<VndbTextProps> = ({
   style,
   numberOfLines,
   fallback = 'No description available.',
+  onNavigateVndbLink,
 }) => {
-  const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
+  const [revealedSpoilers, setRevealedSpoilers] = useState<
+    Record<string, boolean>
+  >({});
 
   const normalized = useMemo(() => {
     if (!text) return '';
     return text.replace(/\r\n/g, '\n').trim();
   }, [text]);
+
+  // Reset spoiler reveals whenever the underlying text changes
+  useEffect(() => {
+    setRevealedSpoilers({});
+  }, [normalized]);
 
   const ast = useMemo(() => parseVndbBBCode(normalized), [normalized]);
 
@@ -128,8 +261,18 @@ export const VndbText: React.FC<VndbTextProps> = ({
 
   const openUrl = (rawHref?: string) => {
     if (!rawHref) return;
-    let url = rawHref;
-    if (url.startsWith('/')) {
+    if (onNavigateVndbLink) {
+      const internal = parseInternalVndbLink(rawHref);
+      if (internal) {
+        onNavigateVndbLink(internal);
+        return;
+      }
+    }
+
+    let url = rawHref.trim();
+    if (url.startsWith('//')) {
+      url = `https:${url}`;
+    } else if (url.startsWith('/')) {
       url = `https://vndb.org${url}`;
     } else if (!/^https?:\/\//i.test(url)) {
       url = `https://${url}`;
@@ -184,7 +327,9 @@ export const VndbText: React.FC<VndbTextProps> = ({
               style={styles.link}
               onPress={() => openUrl(node.href)}
             >
-              {node.content}
+              {node.children && node.children.length > 0
+                ? renderNodes(node.children, key)
+                : node.content}
             </Text>
           );
         case 'spoiler': {
@@ -205,11 +350,7 @@ export const VndbText: React.FC<VndbTextProps> = ({
         }
         case 'text':
         default:
-          return (
-            <Text key={key}>
-              {node.content.replace(/\[\/?(?:b|i|u|s|url|spoiler|quote|code|raw)[^\]]*\]/gi, '')}
-            </Text>
-          );
+          return <Text key={key}>{node.content}</Text>;
       }
     });
 

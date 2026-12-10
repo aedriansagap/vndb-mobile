@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -29,7 +29,7 @@ interface SafeImageProps {
 export const isSensitiveImage = (sexual = 0, violence = 0): boolean =>
   sexual >= 1 || violence >= 1.5;
 
-export const SafeImage: React.FC<SafeImageProps> = ({
+const SafeImageInner: React.FC<SafeImageProps> = ({
   uri,
   sexual = 0,
   violence = 0,
@@ -42,11 +42,18 @@ export const SafeImage: React.FC<SafeImageProps> = ({
 }) => {
   const { blurNsfw } = usePreferences();
   const [revealed, setRevealed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  // Reset per-image reveal and error state when recycled with a different URI
+  useEffect(() => {
+    setRevealed(false);
+    setLoadFailed(false);
+  }, [uri]);
 
   const flagged = isSensitiveImage(sexual, violence);
   const shouldBlur = blurNsfw && flagged && !revealed;
 
-  if (!uri) {
+  if (!uri || loadFailed) {
     return (
       <View style={[styles.placeholder, style]}>
         <ImageOff color={colors.textSubtle} size={compactBadge ? 18 : 24} />
@@ -66,6 +73,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
         style={[styles.image, imageStyle]}
         resizeMode={resizeMode}
         blurRadius={shouldBlur ? 22 : 0}
+        onError={() => setLoadFailed(true)}
       />
 
       {shouldBlur && (
@@ -75,16 +83,28 @@ export const SafeImage: React.FC<SafeImageProps> = ({
               style={[styles.badge, compactBadge && styles.badgeCompact]}
               onPress={() => setRevealed(true)}
               activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={`Reveal ${label} image`}
             >
               <Eye color={colors.text} size={compactBadge ? 12 : 14} />
-              <Text style={[styles.badgeText, compactBadge && styles.badgeTextCompact]}>
+              <Text
+                style={[
+                  styles.badgeText,
+                  compactBadge && styles.badgeTextCompact,
+                ]}
+              >
                 {compactBadge ? label : `${label} · Tap to view`}
               </Text>
             </TouchableOpacity>
           ) : (
             <View style={[styles.badge, compactBadge && styles.badgeCompact]}>
               <EyeOff color={colors.text} size={compactBadge ? 11 : 13} />
-              <Text style={[styles.badgeText, compactBadge && styles.badgeTextCompact]}>
+              <Text
+                style={[
+                  styles.badgeText,
+                  compactBadge && styles.badgeTextCompact,
+                ]}
+              >
                 {label}
               </Text>
             </View>
@@ -94,6 +114,8 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     </View>
   );
 };
+
+export const SafeImage = React.memo(SafeImageInner);
 
 const styles = StyleSheet.create({
   wrapper: {

@@ -12,6 +12,8 @@ import { DetailsScreen } from './src/screens/DetailsScreen';
 import { CharacterDetailsScreen } from './src/screens/CharacterDetailsScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PreferencesProvider } from './src/context/PreferencesContext';
+import { AuthProvider } from './src/context/AuthContext';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { MainTabParamList, RootStackParamList } from './src/navigation/types';
 import { colors } from './src/theme/colors';
 
@@ -91,25 +93,29 @@ function TabNavigator() {
 
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <PreferencesProvider>
-        <StatusBar style="light" />
-        <NavigationContainer theme={AppDarkTheme}>
-          <Stack.Navigator
-            screenOptions={{
-              headerShown: false,
-              contentStyle: { backgroundColor: colors.background },
-            }}
-          >
-            <Stack.Screen name="Main" component={TabNavigator} />
-            <Stack.Screen name="Details" component={DetailsScreen} />
-            <Stack.Screen
-              name="CharacterDetails"
-              component={CharacterDetailsScreen}
-            />
-          </Stack.Navigator>
-        </NavigationContainer>
-      </PreferencesProvider>
-    </SafeAreaProvider>
+    <ErrorBoundary>
+      <SafeAreaProvider>
+        <PreferencesProvider>
+          <AuthProvider>
+            <StatusBar style="light" />
+            <NavigationContainer theme={AppDarkTheme}>
+              <Stack.Navigator
+                screenOptions={{
+                  headerShown: false,
+                  contentStyle: { backgroundColor: colors.background },
+                }}
+              >
+                <Stack.Screen name="Main" component={TabNavigator} />
+                <Stack.Screen name="Details" component={DetailsScreen} />
+                <Stack.Screen
+                  name="CharacterDetails"
+                  component={CharacterDetailsScreen}
+                />
+              </Stack.Navigator>
+            </NavigationContainer>
+          </AuthProvider>
+        </PreferencesProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   );
 }
