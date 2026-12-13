@@ -1,0 +1,253 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v1.1.0-preview.1). Leave blank to build & upload artifact only.'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release (used when release_tag is set)'
+        required: false
+        default: true
+        type: boolean
+      architectures:
+        description: 'Target Android native ABIs'
+        required: false
+        default: 'arm64-v8a,armeabi-v7a'
+        type: choice
+        options:
+          - 'arm64-v8a,armeabi-v7a'
+          - 'arm64-v8a'
+          - 'armeabi-v7a,arm64-v8a,x86,x86_64'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android-apk:
+    name: Build Standalone Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Resolve build metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_ARCHS: ${{ inputs.architectures }}
+        run: |
+          APP_VERSION="$(node -p "require('./app.json').expo.version")"
+          APP_PACKAGE="$(node -p "require('./app.json').expo.android.package")"
+          ABIS="${INPUT_ARCHS:-arm64-v8a,armeabi-v7a}"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="$REF_NAME"
+            SHOULD_RELEASE="true"
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+            APK_NAME="vndb-mobile-${RELEASE_TAG}.apk"
+          else
+            RELEASE_TAG="$(printf '%s' "$INPUT_TAG" | xargs)"
+            if [ -n "$RELEASE_TAG" ]; then
+              SHOULD_RELEASE="true"
+              IS_PRERELEASE="${INPUT_PRERELEASE:-true}"
+              APK_NAME="vndb-mobile-${RELEASE_TAG}.apk"
+            else
+              SHOULD_RELEASE="false"
+              IS_PRERELEASE="true"
+              APK_NAME="vndb-mobile-v${APP_VERSION}-${SHORT_SHA:0:7}.apk"
+            fi
+          fi
+
+          {
+            echo "app_version=${APP_VERSION}"
+            echo "app_package=${APP_PACKAGE}"
+            echo "abis=${ABIS}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "should_release=${SHOULD_RELEASE}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "apk_name=${APK_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate native Android project (Expo Prebuild)
+        env:
+          CI: '1'
+        run: npx expo prebuild --platform android --clean
+
+      - name: Prepare Gradle 9 foojay compatibility init script
+        run: |
+          cat <<'EOF' > /tmp/foojay-gradle9.init.gradle
+          gradle.beforeSettings { settings ->
+            settings.pluginManagement.resolutionStrategy.eachPlugin { details ->
+              if (details.requested.id.id == 'org.gradle.toolchains.foojay-resolver-convention') {
+                details.useVersion('1.0.0')
+              }
+            }
+          }
+          EOF
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          NODE_ENV: production
+          TARGET_ABIS: ${{ steps.meta.outputs.abis }}
+        run: |
+          ./gradlew assembleRelease \
+            --init-script /tmp/foojay-gradle9.init.gradle \
+            -PreactNativeArchitectures="$TARGET_ABIS" \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
+            --no-daemon
+
+      - name: Prepare, optionally sign, and verify APK
+        id: package
+        env:
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist-apk
+          SRC_APK="android/app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="dist-apk/${APK_NAME}"
+          cp "$SRC_APK" "$OUT_APK"
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$(ls -d "${SDK_DIR}/build-tools"/* | sort -V | tail -n 1)"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            KEYSTORE_PATH="/tmp/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            KEY_PASS_ENV="ANDROID_KEYSTORE_PASSWORD"
+            if [ -n "$ANDROID_KEY_PASSWORD" ]; then
+              KEY_PASS_ENV="ANDROID_KEY_PASSWORD"
+            fi
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --key-pass "env:${KEY_PASS_ENV}" \
+              "$OUT_APK"
+            rm -f "$KEYSTORE_PATH"
+            SIGNING_MODE="Custom release keystore"
+          else
+            SIGNING_MODE="Default debug test keystore (sideloading/testing)"
+          fi
+
+          "$APKSIGNER" verify --verbose "$OUT_APK"
+          (cd dist-apk && sha256sum "$APK_NAME" > "${APK_NAME}.sha256")
+          APK_SHA256="$(awk '{print $1}' "dist-apk/${APK_NAME}.sha256")"
+          APK_SIZE="$(du -h "$OUT_APK" | awk '{print $1}')"
+
+          {
+            echo "apk_path=${OUT_APK}"
+            echo "sha_path=dist-apk/${APK_NAME}.sha256"
+            echo "apk_sha256=${APK_SHA256}"
+            echo "apk_size=${APK_SIZE}"
+            echo "signing_mode=${SIGNING_MODE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vndb-mobile-android-apk
+          path: |
+            ${{ steps.package.outputs.apk_path }}
+            ${{ steps.package.outputs.sha_path }}
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          APP_PACKAGE: ${{ steps.meta.outputs.app_package }}
+          TARGET_ABIS: ${{ steps.meta.outputs.abis }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          APK_PATH: ${{ steps.package.outputs.apk_path }}
+          SHA_PATH: ${{ steps.package.outputs.sha_path }}
+          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+          APK_SIZE: ${{ steps.package.outputs.apk_size }}
+          SIGNING_MODE: ${{ steps.package.outputs.signing_mode }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "${APK_PATH}#${APK_NAME}" \
+              "${SHA_PATH}#${APK_NAME}.sha256" \
+              --clobber
+          else
+            PRERELEASE_FLAG=()
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_FLAG=(--prerelease)
+            fi
+
+            RELEASE_NOTES="$(cat <<EOF
+          Standalone Android APK build for **VNDB Mobile** (\`${RELEASE_TAG}\`).
+
+          ### APK Details
+          - **Package**: \`${APP_PACKAGE}\`
+          - **App Version**: \`${APP_VERSION}\`
+          - **Target ABIs**: \`${TARGET_ABIS}\`
+          - **File Size**: \`${APK_SIZE}\`
+          - **Signing**: ${SIGNING_MODE}
+          - **SHA-256**: \`${APK_SHA256}\`
+
+          ### Install on Android
+          Download \`${APK_NAME}\`, open it on your device, and allow **Install unknown apps** if prompted.
+          EOF
+          )"
+
+            gh release create "$RELEASE_TAG" \
+              "${APK_PATH}#${APK_NAME}" \
+              "${SHA_PATH}#${APK_NAME}.sha256" \
+              --target "$TARGET_SHA" \
+              --title "VNDB Mobile ${RELEASE_TAG}" \
+              --notes "$RELEASE_NOTES" \
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
+          fi
