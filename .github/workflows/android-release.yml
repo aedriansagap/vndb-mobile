@@ -115,15 +115,51 @@ jobs:
           CI: '1'
         run: npx expo prebuild --platform android --clean
 
-      - name: Prepare Gradle 9 foojay compatibility init script
+      - name: Prepare Gradle 9 & Maven Central mirror init script
         run: |
-          cat <<'EOF' > /tmp/foojay-gradle9.init.gradle
+          cat <<'EOF' > /tmp/gradle-ci.init.gradle
+          def MIRROR_URL = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+          def rewriteRepo = { repo ->
+            if (repo instanceof MavenArtifactRepository && repo.url != null) {
+              def url = repo.url.toString()
+              if (url.contains('repo.maven.apache.org') || url.contains('repo1.maven.org')) {
+                repo.setUrl(MIRROR_URL)
+              }
+            }
+          }
+
           gradle.beforeSettings { settings ->
+            settings.pluginManagement.repositories.all(rewriteRepo)
+            settings.pluginManagement.repositories {
+              maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri(MIRROR_URL)
+              }
+              google()
+              gradlePluginPortal()
+            }
+            settings.buildscript.repositories.all(rewriteRepo)
+            settings.buildscript.repositories {
+              maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri(MIRROR_URL)
+              }
+              google()
+            }
+            settings.dependencyResolutionManagement.repositories.all(rewriteRepo)
             settings.pluginManagement.resolutionStrategy.eachPlugin { details ->
               if (details.requested.id.id == 'org.gradle.toolchains.foojay-resolver-convention') {
                 details.useVersion('1.0.0')
               }
             }
+          }
+
+          allprojects {
+            buildscript {
+              repositories.all(rewriteRepo)
+            }
+            repositories.all(rewriteRepo)
           }
           EOF
 
@@ -134,10 +170,11 @@ jobs:
           TARGET_ABIS: ${{ steps.meta.outputs.abis }}
         run: |
           ./gradlew assembleRelease \
-            --init-script /tmp/foojay-gradle9.init.gradle \
+            --init-script /tmp/gradle-ci.init.gradle \
             -PreactNativeArchitectures="$TARGET_ABIS" \
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
-            --no-daemon
+            --no-daemon \
+            --stacktrace
 
       - name: Prepare, optionally sign, and verify APK
         id: package
