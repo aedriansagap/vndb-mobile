@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v1.1.0-preview.1). Leave blank to build & upload artifact only.'
+        description: 'Release tag (e.g. v1.1.0). Leave blank to build & upload artifact only.'
         required: false
         default: ''
         type: string
       prerelease:
         description: 'Mark GitHub Release as pre-release (used when release_tag is set)'
         required: false
-        default: true
+        default: false
         type: boolean
       architectures:
         description: 'Target Android native ABIs'
@@ -91,11 +91,11 @@ jobs:
             RELEASE_TAG="$(printf '%s' "$INPUT_TAG" | xargs)"
             if [ -n "$RELEASE_TAG" ]; then
               SHOULD_RELEASE="true"
-              IS_PRERELEASE="${INPUT_PRERELEASE:-true}"
+              IS_PRERELEASE="${INPUT_PRERELEASE:-false}"
               APK_NAME="vndb-mobile-${RELEASE_TAG}.apk"
             else
               SHOULD_RELEASE="false"
-              IS_PRERELEASE="true"
+              IS_PRERELEASE="false"
               APK_NAME="vndb-mobile-v${APP_VERSION}-${SHORT_SHA:0:7}.apk"
             fi
           fi
@@ -252,18 +252,7 @@ jobs:
           SIGNING_MODE: ${{ steps.package.outputs.signing_mode }}
           TARGET_SHA: ${{ github.sha }}
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" \
-              "${APK_PATH}#${APK_NAME}" \
-              "${SHA_PATH}#${APK_NAME}.sha256" \
-              --clobber
-          else
-            PRERELEASE_FLAG=()
-            if [ "$IS_PRERELEASE" = "true" ]; then
-              PRERELEASE_FLAG=(--prerelease)
-            fi
-
-            RELEASE_NOTES="$(cat <<EOF
+          RELEASE_NOTES="$(cat <<EOF
           Standalone Android APK build for **VNDB Mobile** (\`${RELEASE_TAG}\`).
 
           ### APK Details
@@ -279,6 +268,37 @@ jobs:
           EOF
           )"
 
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "${APK_PATH}#${APK_NAME}" \
+              "${SHA_PATH}#${APK_NAME}.sha256" \
+              --clobber
+
+            EXISTING_NAME="$(gh release view "$RELEASE_TAG" --json name --jq '.name // ""')"
+            EXISTING_BODY="$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""')"
+
+            EDIT_ARGS=()
+            if [ -z "$(printf '%s' "$EXISTING_NAME" | tr -d '[:space:]')" ]; then
+              EDIT_ARGS+=(--title "VNDB Mobile ${RELEASE_TAG}")
+            fi
+            if [ -z "$(printf '%s' "$EXISTING_BODY" | tr -d '[:space:]')" ]; then
+              EDIT_ARGS+=(--notes "$RELEASE_NOTES")
+            fi
+            if [ "$IS_PRERELEASE" = "false" ]; then
+              EDIT_ARGS+=(--prerelease=false --latest)
+            fi
+
+            if [ "${#EDIT_ARGS[@]}" -gt 0 ]; then
+              gh release edit "$RELEASE_TAG" "${EDIT_ARGS[@]}"
+            fi
+          else
+            RELEASE_FLAGS=()
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              RELEASE_FLAGS=(--prerelease)
+            else
+              RELEASE_FLAGS=(--latest)
+            fi
+
             gh release create "$RELEASE_TAG" \
               "${APK_PATH}#${APK_NAME}" \
               "${SHA_PATH}#${APK_NAME}.sha256" \
@@ -286,5 +306,5 @@ jobs:
               --title "VNDB Mobile ${RELEASE_TAG}" \
               --notes "$RELEASE_NOTES" \
               --generate-notes \
-              "${PRERELEASE_FLAG[@]}"
+              "${RELEASE_FLAGS[@]}"
           fi
