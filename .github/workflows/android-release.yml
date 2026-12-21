@@ -62,7 +62,10 @@ jobs:
         run: npm ci
 
       - name: TypeScript typecheck
-        run: npx tsc --noEmit
+        run: npm run typecheck
+
+      - name: Run unit & component tests
+        run: npm test -- --watchAll=false --ci
 
       - name: Resolve build metadata
         id: meta

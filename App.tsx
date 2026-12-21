@@ -11,12 +11,12 @@ import { SearchScreen } from './src/screens/SearchScreen';
 import { DetailsScreen } from './src/screens/DetailsScreen';
 import { CharacterDetailsScreen } from './src/screens/CharacterDetailsScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { PreferencesProvider } from './src/context/PreferencesContext';
 import { AuthProvider } from './src/context/AuthContext';
 import { BookmarksProvider } from './src/context/BookmarksContext';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
-import { queryClient } from './src/query/queryClient';
+import { queryClient, queryPersistOptions } from './src/query/queryClient';
 import { MainTabParamList, RootStackParamList } from './src/navigation/types';
 import { colors } from './src/theme/colors';
 
@@ -97,7 +97,10 @@ function TabNavigator() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
+      <PersistQueryClientProvider
+        client={queryClient}
+        persistOptions={queryPersistOptions}
+      >
         <SafeAreaProvider>
           <PreferencesProvider>
             <BookmarksProvider>
@@ -122,7 +125,7 @@ export default function App() {
             </BookmarksProvider>
           </PreferencesProvider>
         </SafeAreaProvider>
-      </QueryClientProvider>
+      </PersistQueryClientProvider>
     </ErrorBoundary>
   );
 }
