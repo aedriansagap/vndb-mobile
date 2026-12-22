@@ -57,6 +57,13 @@ export const queryPersistOptions: PersistQueryClientProviderProps['persistOption
     },
   };
 
+export async function clearOfflineQueryCache(): Promise<void> {
+  await AsyncStorage.removeItem('@vndb_query_cache_v1');
+  queryClient.removeQueries({
+    predicate: (query) => shouldPersistQuery(query),
+  });
+}
+
 export const queryKeys = {
   vnCategory: (category: DiscoverCategory) => ['vnCategory', category] as const,
   vnStats: () => ['vnStats'] as const,
@@ -67,7 +74,11 @@ export const queryKeys = {
     platform: string | null;
     language: string | null;
     length: number | null;
-    tagId: string | null;
+    includeTagIds: string[];
+    excludeTagIds: string[];
+    minYear: number | null;
+    maxYear: number | null;
+    minRating: number | null;
     producerId: string | null;
     devStatus: number | null;
   }) => ['vnSearch', params] as const,
@@ -76,7 +87,12 @@ export const queryKeys = {
   vnCharacters: (vnId: string) => ['vnCharacters', vnId] as const,
   vnReleases: (vnId: string) => ['vnReleases', vnId] as const,
   vnQuotes: (vnId: string) => ['vnQuotes', vnId] as const,
+  similarVNs: (vnId: string, tagKey: string) =>
+    ['similarVNs', vnId, tagKey] as const,
   characterDetail: (charId: string) => ['characterDetail', charId] as const,
+  staffDetail: (staffId: string) => ['staffDetail', staffId] as const,
+  staffVNs: (staffId: string) => ['staffVNs', staffId] as const,
+  staffCharacters: (staffId: string) => ['staffCharacters', staffId] as const,
   userList: (userId: string, labelId: number | null, sort: string) =>
     ['userList', userId, labelId, sort] as const,
   userListEntry: (userId: string, vnId: string) =>

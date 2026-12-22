@@ -13,10 +13,11 @@ import {
   Globe,
   Monitor,
   Quote as QuoteIcon,
+  Star,
 } from 'lucide-react-native';
-import { ExtLink, Quote, VNDetail, VNImage } from '../../api/vndb';
+import { ExtLink, Quote, VN, VNDetail, VNImage } from '../../api/vndb';
 import { SafeImage } from '../SafeImage';
-import { VndbText } from '../VndbText';
+import { VndbLinkTarget, VndbText } from '../VndbText';
 import { ScaleButton } from '../animations/ScaleButton';
 import { hapticSelection } from '../../utils/haptics';
 import {
@@ -25,6 +26,8 @@ import {
   formatPlatform,
   formatProducerType,
   formatRating,
+  formatRatingShort,
+  formatReleaseYear,
 } from '../../utils/vndbFormatters';
 import { colors, spacing, borderRadius } from '../../theme/colors';
 import { MyListCard, MyListCardProps } from './MyListCard';
@@ -34,14 +37,16 @@ export interface OverviewTabProps {
   detail: VNDetail | null;
   screenshots: VNImage[];
   quotes: Quote[];
+  similarVNs: VN[];
   cleanExtLinks: ExtLink[];
   myListProps: MyListCardProps;
-  onOpenVndbLink: (target: { type: 'vn' | 'character'; id: string }) => void;
+  onOpenVndbLink: (target: VndbLinkTarget) => void;
   onOpenScreenshot: (index: number) => void;
   onOpenDeveloper: (dev: { id: string; name: string }) => void;
   onOpenPlatform: (platform: string) => void;
   onOpenLanguage: (lang: string) => void;
   onOpenCharacter: (characterId: string) => void;
+  onOpenSimilarVn: (vn: VN) => void;
   onOpenVndbPage: () => void;
 }
 
@@ -50,6 +55,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   detail,
   screenshots,
   quotes,
+  similarVNs,
   cleanExtLinks,
   myListProps,
   onOpenVndbLink,
@@ -58,6 +64,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   onOpenPlatform,
   onOpenLanguage,
   onOpenCharacter,
+  onOpenSimilarVn,
   onOpenVndbPage,
 }) => {
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
@@ -330,6 +337,59 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </View>
       )}
 
+      {/* Similar Visual Novels */}
+      {similarVNs.length > 0 && (
+        <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Similar Visual Novels</Text>
+            <Text style={styles.sectionMeta}>Based on top tags</Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.similarRow}
+          >
+            {similarVNs.map((item) => {
+              const rating = formatRatingShort(item.rating);
+              const year = formatReleaseYear(item.released);
+              return (
+                <ScaleButton
+                  key={item.id}
+                  style={styles.similarCard}
+                  onPress={() => {
+                    hapticSelection();
+                    onOpenSimilarVn(item);
+                  }}
+                  accessibilityLabel={`Open similar visual novel ${item.title}`}
+                >
+                  <View style={styles.similarCoverWrap}>
+                    <SafeImage
+                      uri={item.image?.thumbnail || item.image?.url}
+                      sexual={item.image?.sexual}
+                      violence={item.image?.violence}
+                      style={styles.similarCover}
+                      compactBadge
+                    />
+                    {rating ? (
+                      <View style={styles.similarRatingBadge}>
+                        <Star color={colors.gold} fill={colors.gold} size={9} />
+                        <Text style={styles.similarRatingText}>{rating}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.similarTitle} numberOfLines={2}>
+                    {item.title}
+                  </Text>
+                  {year ? (
+                    <Text style={styles.similarYear}>{year}</Text>
+                  ) : null}
+                </ScaleButton>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
+
       {/* External Links */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Links</Text>
@@ -571,5 +631,55 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     fontSize: 12.5,
     fontWeight: '700',
+  },
+  similarRow: {
+    gap: spacing.sm + 2,
+    paddingRight: spacing.sm,
+  },
+  similarCard: {
+    width: 112,
+  },
+  similarCoverWrap: {
+    position: 'relative',
+    width: 112,
+    height: 152,
+    borderRadius: borderRadius.md,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  similarCover: {
+    width: '100%',
+    height: '100%',
+  },
+  similarRatingBadge: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(9, 9, 15, 0.82)',
+    borderRadius: borderRadius.round,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  similarRatingText: {
+    color: colors.text,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  similarTitle: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 6,
+    lineHeight: 16,
+  },
+  similarYear: {
+    color: colors.textMuted,
+    fontSize: 10.5,
+    marginTop: 2,
   },
 });

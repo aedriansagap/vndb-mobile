@@ -9,12 +9,8 @@ import {
   FlatList,
   ScrollView,
   RefreshControl,
-  Linking,
-  Switch,
-  Modal,
   KeyboardAvoidingView,
   Platform,
-  Pressable,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
@@ -23,19 +19,12 @@ import {
   Bookmark,
   BookOpen,
   Clock,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  Key,
   LogOut,
   RefreshCw,
   Search,
   Settings,
-  Shield,
   SlidersHorizontal,
   Star,
-  StickyNote,
-  Trash2,
   X,
 } from 'lucide-react-native';
 import { CompositeScreenProps } from '@react-navigation/native';
@@ -44,17 +33,21 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { UserListEntry, fetchUserList } from '../api/vndb';
 import { queryKeys } from '../query/queryClient';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
-import { SafeImage } from '../components/SafeImage';
-import { ScaleButton } from '../components/animations/ScaleButton';
-import { SpoilerLevel, usePreferences } from '../context/PreferencesContext';
 import { useAuth } from '../context/AuthContext';
 import { BookmarkedVN, useBookmarks } from '../context/BookmarksContext';
-import { hapticSelection, hapticWarning } from '../utils/haptics';
+import { TokenLoginCard } from '../components/profile/TokenLoginCard';
 import {
-  formatMinutes,
-  formatRatingShort,
-  formatReleaseYear,
-} from '../utils/vndbFormatters';
+  PreferencesCard,
+  PreferencesModal,
+} from '../components/profile/PreferencesModal';
+import { ScoreDistributionBar } from '../components/profile/ScoreDistributionBar';
+import {
+  LABEL_COLOR_MAP,
+  UserListRow,
+} from '../components/profile/UserListRow';
+import { BookmarkRow } from '../components/profile/BookmarkRow';
+import { hapticSelection, hapticWarning } from '../utils/haptics';
+import { formatMinutes } from '../utils/vndbFormatters';
 import { colors, spacing, borderRadius } from '../theme/colors';
 
 type ProfileScreenProps = CompositeScreenProps<
@@ -71,27 +64,9 @@ const LIST_SORTS: { id: ListSort; label: string }[] = [
   { id: 'title', label: 'Title' },
 ];
 
-const LABEL_COLOR_MAP: Record<number, string> = {
-  1: colors.info,
-  2: colors.success,
-  3: colors.warning,
-  4: colors.error,
-  5: colors.accent,
-  6: colors.textMuted,
-  7: colors.gold,
-};
-
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const qc = useQueryClient();
-  const {
-    blurNsfw,
-    setBlurNsfw,
-    defaultSpoilerLevel,
-    setDefaultSpoilerLevel,
-    recentSearches,
-    clearRecentSearches,
-  } = usePreferences();
 
   const {
     token,
@@ -108,7 +83,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   const { bookmarks, removeBookmark, clearBookmarks } = useBookmarks();
 
   const [tokenInput, setTokenInput] = useState('');
-  const [showToken, setShowToken] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [submittingLogin, setSubmittingLogin] = useState(false);
 
@@ -240,174 +214,53 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     listQuery.fetchNextPage();
   }, [token, authInfo?.id, listQuery]);
 
-  const renderBookmarkCard = useCallback(
+  const handleOpenBookmark = useCallback(
     (item: BookmarkedVN) => {
-      const rating = formatRatingShort(item.rating);
-      const year = formatReleaseYear(item.released);
-      const dev = item.developers?.[0]?.name;
-      return (
-        <View key={item.id} style={styles.bookmarkRow}>
-          <ScaleButton
-            style={styles.bookmarkCardMain}
-            activeScale={0.98}
-            onPress={() =>
-              navigation.navigate('Details', {
-                vnId: item.id,
-                vn: {
-                  id: item.id,
-                  title: item.title,
-                  alttitle: item.alttitle,
-                  released: item.released,
-                  length: item.length,
-                  length_minutes: item.length_minutes,
-                  rating: item.rating,
-                  developers: item.developers,
-                  image: item.image,
-                  description: null,
-                },
-              })
-            }
-            accessibilityLabel={`Open bookmarked visual novel ${item.title}`}
-          >
-            <SafeImage
-              uri={item.image?.thumbnail || item.image?.url}
-              sexual={item.image?.sexual}
-              violence={item.image?.violence}
-              style={styles.bookmarkImage}
-              compactBadge
-            />
-            <View style={styles.bookmarkBody}>
-              <Text style={styles.listTitle} numberOfLines={2}>
-                {item.title}
-              </Text>
-              {(dev || year) && (
-                <Text style={styles.bookmarkSub} numberOfLines={1}>
-                  {[dev, year].filter(Boolean).join(' · ')}
-                </Text>
-              )}
-              <View style={styles.itemScoreRow}>
-                {rating ? (
-                  <View style={styles.globalScorePill}>
-                    <Star color={colors.gold} fill={colors.gold} size={11} />
-                    <Text style={styles.globalScoreText}>{rating}</Text>
-                  </View>
-                ) : null}
-                <Text style={styles.bookmarkIdText}>{item.id}</Text>
-              </View>
-            </View>
-          </ScaleButton>
-          <TouchableOpacity
-            style={styles.bookmarkRemoveBtn}
-            onPress={() => {
-              hapticSelection();
-              removeBookmark(item.id);
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={`Remove ${item.title} from bookmarks`}
-          >
-            <Trash2 color={colors.textMuted} size={16} />
-          </TouchableOpacity>
-        </View>
-      );
+      navigation.navigate('Details', {
+        vnId: item.id,
+        vn: {
+          id: item.id,
+          title: item.title,
+          alttitle: item.alttitle,
+          released: item.released,
+          length: item.length,
+          length_minutes: item.length_minutes,
+          rating: item.rating,
+          developers: item.developers,
+          image: item.image,
+          description: null,
+        },
+      });
     },
-    [navigation, removeBookmark]
+    [navigation]
+  );
+
+  const handleOpenUserListEntry = useCallback(
+    (item: UserListEntry) => {
+      navigation.navigate('Details', {
+        vn: item.vn || undefined,
+        vnId: item.vn?.id || item.id,
+      });
+    },
+    [navigation]
   );
 
   const renderBookmarkItem = useCallback(
-    ({ item }: { item: BookmarkedVN }) => renderBookmarkCard(item),
-    [renderBookmarkCard]
+    ({ item }: { item: BookmarkedVN }) => (
+      <BookmarkRow
+        item={item}
+        onPress={handleOpenBookmark}
+        onRemove={removeBookmark}
+      />
+    ),
+    [handleOpenBookmark, removeBookmark]
   );
 
   const renderUserListItem = useCallback(
-    ({ item }: { item: UserListEntry }) => {
-      const vn = item.vn;
-      const visibleLabels = (item.labels || []).filter((l) => l.id !== 7);
-      const globalRating = formatRatingShort(vn?.rating);
-      return (
-        <ScaleButton
-          style={styles.listItem}
-          activeScale={0.98}
-          onPress={() =>
-            navigation.navigate('Details', {
-              vn: vn || undefined,
-              vnId: vn?.id || item.id,
-            })
-          }
-          accessibilityLabel={`Open ${vn?.title || item.id}`}
-        >
-          <SafeImage
-            uri={vn?.image?.thumbnail || vn?.image?.url}
-            sexual={vn?.image?.sexual}
-            violence={vn?.image?.violence}
-            style={styles.listImage}
-            compactBadge
-          />
-          <View style={styles.listContent}>
-            <Text style={styles.listTitle} numberOfLines={2}>
-              {vn?.title || item.id}
-            </Text>
-
-            {/* Status Labels */}
-            {visibleLabels.length > 0 && (
-              <View style={styles.itemLabelsRow}>
-                {visibleLabels.slice(0, 3).map((l) => (
-                  <View
-                    key={l.id}
-                    style={[
-                      styles.itemLabelBadge,
-                      {
-                        borderColor:
-                          LABEL_COLOR_MAP[l.id] || colors.primaryBorder,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.itemLabelText,
-                        {
-                          color: LABEL_COLOR_MAP[l.id] || colors.primary,
-                        },
-                      ]}
-                    >
-                      {l.label}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            )}
-
-            {/* Scores */}
-            <View style={styles.itemScoreRow}>
-              {item.vote ? (
-                <View style={styles.myVotePill}>
-                  <Text style={styles.myVoteText}>
-                    My Score {(item.vote / 10).toFixed(1)}
-                  </Text>
-                </View>
-              ) : null}
-              {globalRating ? (
-                <View style={styles.globalScorePill}>
-                  <Star color={colors.gold} fill={colors.gold} size={11} />
-                  <Text style={styles.globalScoreText}>{globalRating}</Text>
-                </View>
-              ) : null}
-            </View>
-
-            {/* Notes Preview */}
-            {item.notes ? (
-              <View style={styles.notePreviewRow}>
-                <StickyNote color={colors.textMuted} size={11} />
-                <Text style={styles.notePreviewText} numberOfLines={1}>
-                  {item.notes}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        </ScaleButton>
-      );
-    },
-    [navigation]
+    ({ item }: { item: UserListEntry }) => (
+      <UserListRow item={item} onPress={handleOpenUserListEntry} />
+    ),
+    [handleOpenUserListEntry]
   );
 
   const loading = authLoading && !authInfo && !authError;
@@ -436,96 +289,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     };
   }, [userList, labels, userInfo]);
 
-  const renderPreferencesContent = () => (
-    <View style={styles.prefsCard}>
-      <View style={styles.prefRow}>
-        <View style={styles.prefInfo}>
-          <View style={styles.prefTitleRow}>
-            <Shield color={colors.success} size={15} />
-            <Text style={styles.prefTitle}>Safe Mode (Blur NSFW Art)</Text>
-          </View>
-          <Text style={styles.prefSub}>
-            Automatically blur explicit or graphic covers & screenshots.
-          </Text>
-        </View>
-        <Switch
-          value={blurNsfw}
-          onValueChange={(val) => {
-            hapticSelection();
-            setBlurNsfw(val);
-          }}
-          trackColor={{ false: colors.surfaceLight, true: colors.primary }}
-          thumbColor="#FFF"
-        />
-      </View>
-
-      <View style={[styles.prefRow, styles.prefRowCol]}>
-        <View style={styles.prefTitleRow}>
-          <Eye color={colors.accent} size={15} />
-          <Text style={styles.prefTitle}>Default Spoiler Level</Text>
-        </View>
-        <Text style={styles.prefSub}>
-          Controls default visibility of spoiler tags, character roles & traits.
-        </Text>
-        <View style={styles.spoilerOptionsRow}>
-          {(
-            [
-              { lvl: 0, label: 'Hide All' },
-              { lvl: 1, label: 'Minor' },
-              { lvl: 2, label: 'Show All' },
-            ] as { lvl: SpoilerLevel; label: string }[]
-          ).map((opt) => {
-            const active = defaultSpoilerLevel === opt.lvl;
-            return (
-              <TouchableOpacity
-                key={opt.lvl}
-                style={[
-                  styles.spoilerChoice,
-                  active && styles.spoilerChoiceActive,
-                ]}
-                onPress={() => {
-                  if (opt.lvl !== defaultSpoilerLevel) {
-                    hapticSelection();
-                    setDefaultSpoilerLevel(opt.lvl);
-                  }
-                }}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={`Default spoiler level: ${opt.label}`}
-              >
-                <Text
-                  style={[
-                    styles.spoilerChoiceText,
-                    active && styles.spoilerChoiceTextActive,
-                  ]}
-                >
-                  {opt.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-      </View>
-
-      {recentSearches.length > 0 && (
-        <TouchableOpacity
-          style={styles.clearHistoryBtn}
-          onPress={() => {
-            hapticWarning();
-            clearRecentSearches();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Clear recent searches"
-        >
-          <Trash2 color={colors.textMuted} size={14} />
-          <Text style={styles.clearHistoryText}>
-            Clear Recent Searches ({recentSearches.length})
-          </Text>
-        </TouchableOpacity>
-      )}
-    </View>
-  );
-
   if (loading) {
     return (
       <View style={styles.centerContainer}>
@@ -549,74 +312,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           >
             <Text style={styles.screenHeaderTitle}>Profile</Text>
 
-            <View style={styles.loginCard}>
-              <View style={styles.keyIconCircle}>
-                <Key color={colors.primary} size={28} />
-              </View>
-              <Text style={styles.loginTitle}>Connect Your VNDB Account</Text>
-              <Text style={styles.loginSubtitle}>
-                Sign in with a VNDB Personal Access Token to view your personal
-                visual novel lists, rate titles, update statuses, and save
-                notes.
-              </Text>
-
-              <TouchableOpacity
-                style={styles.getTokenLink}
-                onPress={() =>
-                  Linking.openURL('https://vndb.org/u/tokens').catch(() => {})
-                }
-              >
-                <ExternalLink color={colors.secondary} size={14} />
-                <Text style={styles.getTokenLinkText}>
-                  Generate Token at vndb.org/u/tokens
-                </Text>
-              </TouchableOpacity>
-
-              <View style={styles.tokenInputWrap}>
-                <TextInput
-                  style={styles.tokenInput}
-                  placeholder="Paste API token (xxxx-xxxxx-...)"
-                  placeholderTextColor={colors.textMuted}
-                  value={tokenInput}
-                  onChangeText={setTokenInput}
-                  secureTextEntry={!showToken}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <TouchableOpacity
-                  onPress={() => setShowToken((p) => !p)}
-                  style={styles.eyeBtn}
-                  accessibilityRole="button"
-                  accessibilityLabel={showToken ? 'Hide token' : 'Show token'}
-                >
-                  {showToken ? (
-                    <EyeOff color={colors.textMuted} size={18} />
-                  ) : (
-                    <Eye color={colors.textMuted} size={18} />
-                  )}
-                </TouchableOpacity>
-              </View>
-
-              {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-              <TouchableOpacity
-                style={[styles.loginButton, submittingLogin && { opacity: 0.65 }]}
-                onPress={handleLogin}
-                disabled={submittingLogin}
-                activeOpacity={0.85}
-              >
-                {submittingLogin ? (
-                  <ActivityIndicator size="small" color={colors.text} />
-                ) : (
-                  <Text style={styles.loginButtonText}>Sign In with Token</Text>
-                )}
-              </TouchableOpacity>
-
-              <Text style={styles.tokenTip}>
-                Tip: Enable both listread and listwrite permissions to manage
-                your list from the app.
-              </Text>
-            </View>
+            <TokenLoginCard
+              tokenInput={tokenInput}
+              onChangeToken={setTokenInput}
+              submitting={submittingLogin}
+              error={error}
+              onSubmit={handleLogin}
+            />
 
             {/* Offline Saved Bookmarks */}
             <View style={styles.sectionHeaderRow}>
@@ -652,12 +354,19 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
               </View>
             ) : (
               <View style={styles.bookmarksListBlock}>
-                {bookmarks.map(renderBookmarkCard)}
+                {bookmarks.map((item) => (
+                  <BookmarkRow
+                    key={item.id}
+                    item={item}
+                    onPress={handleOpenBookmark}
+                    onRemove={removeBookmark}
+                  />
+                ))}
               </View>
             )}
 
             <Text style={styles.sectionHeading}>App Preferences</Text>
-            {renderPreferencesContent()}
+            <PreferencesCard />
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -675,23 +384,23 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
             {authError}
           </Text>
           <TouchableOpacity
-            style={styles.loginButton}
+            style={styles.retryButton}
             onPress={refreshProfile}
             activeOpacity={0.85}
             accessibilityRole="button"
             accessibilityLabel="Retry loading VNDB profile"
           >
             <RefreshCw color={colors.text} size={15} />
-            <Text style={styles.loginButtonText}>Retry Connection</Text>
+            <Text style={styles.retryButtonText}>Retry Connection</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.clearHistoryBtn}
+            style={styles.secondaryActionBtn}
             onPress={handleLogout}
             accessibilityRole="button"
             accessibilityLabel="Sign out"
           >
             <LogOut color={colors.error} size={14} />
-            <Text style={[styles.clearHistoryText, { color: colors.error }]}>
+            <Text style={[styles.secondaryActionText, { color: colors.error }]}>
               Sign Out
             </Text>
           </TouchableOpacity>
@@ -701,9 +410,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   }
 
   // Authenticated Dashboard
-  const initials = (authInfo?.username || 'VN')
-    .slice(0, 2)
-    .toUpperCase();
+  const initials = (authInfo?.username || 'VN').slice(0, 2).toUpperCase();
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
@@ -1013,11 +720,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                 {listError}
               </Text>
               <TouchableOpacity
-                style={styles.loginButton}
+                style={styles.retryButton}
                 onPress={() => listQuery.refetch()}
               >
                 <RefreshCw color={colors.text} size={15} />
-                <Text style={styles.loginButtonText}>Retry</Text>
+                <Text style={styles.retryButtonText}>Retry</Text>
               </TouchableOpacity>
             </View>
           ) : userList.length === 0 ? (
@@ -1047,7 +754,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                 </TouchableOpacity>
                 {listQuery.hasNextPage && (
                   <TouchableOpacity
-                    style={[styles.filterActionBtn, styles.filterActionBtnPrimary]}
+                    style={[
+                      styles.filterActionBtn,
+                      styles.filterActionBtnPrimary,
+                    ]}
                     onPress={handleLoadMore}
                     disabled={loadingMore}
                   >
@@ -1079,9 +789,19 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                   colors={[colors.primary]}
                 />
               }
+              ListHeaderComponent={
+                !trimmedListSearch ? (
+                  <ScoreDistributionBar entries={userList} />
+                ) : null
+              }
               ListFooterComponent={
                 loadingMore ? (
-                  <View style={{ paddingVertical: spacing.md, alignItems: 'center' }}>
+                  <View
+                    style={{
+                      paddingVertical: spacing.md,
+                      alignItems: 'center',
+                    }}
+                  >
                     <ActivityIndicator size="small" color={colors.primary} />
                   </View>
                 ) : loadMoreError ? (
@@ -1094,18 +814,18 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                   >
                     <Text style={styles.emptyText}>{loadMoreError}</Text>
                     <TouchableOpacity
-                      style={styles.clearHistoryBtn}
+                      style={styles.secondaryActionBtn}
                       onPress={() => listQuery.fetchNextPage()}
                     >
                       <RefreshCw color={colors.primary} size={13} />
-                      <Text style={styles.clearHistoryText}>Retry</Text>
+                      <Text style={styles.secondaryActionText}>Retry</Text>
                     </TouchableOpacity>
                   </View>
                 ) : trimmedListSearch && listQuery.hasNextPage ? (
                   <View style={styles.filteredFooter}>
                     <Text style={styles.filteredFooterText}>
-                      Showing {filteredUserList.length} of {userList.length} loaded
-                      entries
+                      Showing {filteredUserList.length} of {userList.length}{' '}
+                      loaded entries
                     </Text>
                     <TouchableOpacity
                       style={styles.filterActionBtn}
@@ -1124,41 +844,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         </>
       )}
 
-      {/* Preferences Modal */}
-      <Modal
+      {/* Modular Preferences Modal */}
+      <PreferencesModal
         visible={prefsModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setPrefsModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setPrefsModalVisible(false)}
-          />
-          <View
-            style={[
-              styles.modalSheet,
-              { paddingBottom: Math.max(insets.bottom, spacing.md) + spacing.sm },
-            ]}
-          >
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Preferences</Text>
-              <TouchableOpacity
-                style={styles.modalClose}
-                onPress={() => setPrefsModalVisible(false)}
-                accessibilityRole="button"
-                accessibilityLabel="Close preferences"
-              >
-                <X color={colors.text} size={20} />
-              </TouchableOpacity>
-            </View>
-            <View style={{ padding: spacing.md }}>
-              {renderPreferencesContent()}
-            </View>
-          </View>
-        </View>
-      </Modal>
+        bottomInset={insets.bottom}
+        onClose={() => setPrefsModalVisible(false)}
+      />
     </SafeAreaView>
   );
 };
@@ -1186,78 +877,13 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     paddingBottom: spacing.xxl,
   },
-  loginCard: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: borderRadius.xl,
-    padding: spacing.lg,
-    alignItems: 'center',
-    marginBottom: spacing.lg,
-  },
-  keyIconCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: colors.primaryMuted,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: spacing.md,
-  },
-  loginTitle: {
-    fontSize: 21,
+  sectionHeading: {
+    color: colors.text,
+    fontSize: 16,
     fontWeight: '800',
-    color: colors.text,
-    textAlign: 'center',
-    marginBottom: spacing.xs,
+    marginBottom: spacing.sm,
   },
-  loginSubtitle: {
-    fontSize: 13.5,
-    color: colors.textMuted,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: spacing.md,
-  },
-  getTokenLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.secondaryMuted,
-    borderWidth: 1,
-    borderColor: colors.secondaryBorder,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: borderRadius.round,
-    marginBottom: spacing.md,
-  },
-  getTokenLinkText: {
-    color: colors.secondary,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  tokenInputWrap: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: borderRadius.md,
-    marginBottom: spacing.md,
-    paddingHorizontal: spacing.md,
-  },
-  tokenInput: {
-    flex: 1,
-    color: colors.text,
-    fontSize: 14.5,
-    height: 48,
-  },
-  eyeBtn: {
-    padding: 4,
-  },
-  loginButton: {
+  retryButton: {
     width: '100%',
     flexDirection: 'row',
     justifyContent: 'center',
@@ -1267,101 +893,19 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderRadius: borderRadius.md,
   },
-  loginButtonText: {
+  retryButtonText: {
     color: '#FFF',
     fontSize: 15,
     fontWeight: '800',
   },
-  tokenTip: {
-    color: colors.textSubtle,
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: spacing.md,
-    lineHeight: 17,
-  },
-  sectionHeading: {
-    color: colors.text,
-    fontSize: 16,
-    fontWeight: '800',
-    marginBottom: spacing.sm,
-  },
-  prefsCard: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: borderRadius.lg,
-    padding: spacing.md,
-    gap: spacing.md,
-  },
-  prefRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.md,
-  },
-  prefRowCol: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.md,
-    gap: 6,
-  },
-  prefInfo: {
-    flex: 1,
-  },
-  prefTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  prefTitle: {
-    color: colors.text,
-    fontSize: 14.5,
-    fontWeight: '700',
-  },
-  prefSub: {
-    color: colors.textMuted,
-    fontSize: 12,
-    marginTop: 2,
-    lineHeight: 17,
-  },
-  spoilerOptionsRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: spacing.xs,
-  },
-  spoilerChoice: {
-    flex: 1,
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingVertical: 8,
-    borderRadius: borderRadius.md,
-    alignItems: 'center',
-  },
-  spoilerChoiceActive: {
-    backgroundColor: colors.primaryMuted,
-    borderColor: colors.primaryBorder,
-  },
-  spoilerChoiceText: {
-    color: colors.textMuted,
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-  spoilerChoiceTextActive: {
-    color: colors.primary,
-  },
-  clearHistoryBtn: {
+  secondaryActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.md,
+    paddingTop: spacing.sm,
   },
-  clearHistoryText: {
+  secondaryActionText: {
     color: colors.textMuted,
     fontSize: 13,
     fontWeight: '600',
@@ -1537,91 +1081,6 @@ const styles = StyleSheet.create({
   listContainer: {
     padding: spacing.md,
   },
-  listItem: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: borderRadius.lg,
-    marginBottom: spacing.sm + 2,
-    overflow: 'hidden',
-  },
-  listImage: {
-    width: 82,
-    height: 114,
-  },
-  listContent: {
-    flex: 1,
-    padding: spacing.sm + 4,
-    justifyContent: 'center',
-  },
-  listTitle: {
-    color: colors.text,
-    fontSize: 15,
-    fontWeight: '800',
-    lineHeight: 20,
-    marginBottom: 5,
-  },
-  itemLabelsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 5,
-    marginBottom: 6,
-  },
-  itemLabelBadge: {
-    borderWidth: 1,
-    paddingHorizontal: 7,
-    paddingVertical: 1.5,
-    borderRadius: borderRadius.xs,
-  },
-  itemLabelText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-  },
-  itemScoreRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  myVotePill: {
-    backgroundColor: colors.secondaryMuted,
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: borderRadius.sm,
-  },
-  myVoteText: {
-    color: colors.secondary,
-    fontSize: 11.5,
-    fontWeight: '800',
-  },
-  globalScorePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  },
-  globalScoreText: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  notePreviewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    marginTop: 6,
-  },
-  notePreviewText: {
-    flex: 1,
-    color: colors.textMuted,
-    fontSize: 11.5,
-    fontStyle: 'italic',
-  },
-  errorText: {
-    color: colors.error,
-    fontSize: 13,
-    marginBottom: spacing.md,
-    textAlign: 'center',
-  },
   emptyTitle: {
     color: colors.text,
     fontSize: 17,
@@ -1631,40 +1090,6 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     fontSize: 13.5,
     textAlign: 'center',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.72)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    backgroundColor: colors.background,
-    borderTopLeftRadius: borderRadius.xl,
-    borderTopRightRadius: borderRadius.xl,
-    borderTopWidth: 1,
-    borderColor: colors.borderStrong,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    borderBottomWidth: 1,
-    borderColor: colors.border,
-  },
-  modalTitle: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  modalClose: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: colors.surface,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -1701,46 +1126,6 @@ const styles = StyleSheet.create({
   },
   bookmarksListBlock: {
     marginBottom: spacing.lg,
-  },
-  bookmarkRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: borderRadius.lg,
-    marginBottom: spacing.sm + 2,
-    overflow: 'hidden',
-  },
-  bookmarkCardMain: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  bookmarkImage: {
-    width: 68,
-    height: 96,
-  },
-  bookmarkBody: {
-    flex: 1,
-    paddingHorizontal: spacing.sm + 4,
-    paddingVertical: spacing.sm,
-  },
-  bookmarkSub: {
-    color: colors.textMuted,
-    fontSize: 12,
-    marginBottom: 6,
-  },
-  bookmarkIdText: {
-    color: colors.textSubtle,
-    fontSize: 11,
-    fontFamily: 'monospace',
-  },
-  bookmarkRemoveBtn: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   segmentWrap: {
     flexDirection: 'row',

@@ -6,7 +6,9 @@ import {
   TouchableOpacity,
   ActivityIndicator,
 } from 'react-native';
+import { ChevronRight } from 'lucide-react-native';
 import { VNDetail } from '../../api/vndb';
+import { hapticSelection } from '../../utils/haptics';
 import {
   formatStaffRole,
   getStaffRoleOrder,
@@ -18,6 +20,11 @@ export interface StaffTabProps {
   staff: NonNullable<VNDetail['staff']>;
   va: NonNullable<VNDetail['va']>;
   loading: boolean;
+  onOpenStaff: (staff: {
+    id: string;
+    name: string;
+    original?: string | null;
+  }) => void;
   onOpenVoiceActorCharacter: (
     characterId: string,
     voiceActors: VoiceActorInfo[]
@@ -28,6 +35,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
   staff,
   va,
   loading,
+  onOpenStaff,
   onOpenVoiceActorCharacter,
 }) => {
   const [showAllVa, setShowAllVa] = useState(false);
@@ -68,12 +76,23 @@ export const StaffTab: React.FC<StaffTabProps> = ({
               </Text>
               <View style={styles.card}>
                 {members.map((m, idx) => (
-                  <View
+                  <TouchableOpacity
                     key={`${m.id}-${idx}`}
                     style={[
                       styles.staffRow,
                       idx === members.length - 1 && { borderBottomWidth: 0 },
                     ]}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      hapticSelection();
+                      onOpenStaff({
+                        id: m.id,
+                        name: m.name,
+                        original: m.original,
+                      });
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open staff profile for ${m.name}`}
                   >
                     <View style={{ flex: 1 }}>
                       <Text style={styles.staffName}>{m.name}</Text>
@@ -86,7 +105,8 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                         {m.note}
                       </Text>
                     ) : null}
-                  </View>
+                    <ChevronRight color={colors.textSubtle} size={15} />
+                  </TouchableOpacity>
                 ))}
               </View>
             </View>
@@ -99,7 +119,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
               </Text>
               <View style={styles.card}>
                 {visibleVa.map((entry, idx) => (
-                  <TouchableOpacity
+                  <View
                     key={`${entry.character.id}-${entry.staff.id}-${idx}`}
                     style={[
                       styles.staffRow,
@@ -107,33 +127,53 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                         borderBottomWidth: 0,
                       },
                     ]}
-                    onPress={() =>
-                      onOpenVoiceActorCharacter(entry.character.id, [
-                        {
-                          name: entry.staff.name,
-                          original: entry.staff.original,
-                          note: entry.note,
-                        },
-                      ])
-                    }
                   >
-                    <View style={{ flex: 1 }}>
+                    <TouchableOpacity
+                      style={{ flex: 1 }}
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        hapticSelection();
+                        onOpenVoiceActorCharacter(entry.character.id, [
+                          {
+                            id: entry.staff.id,
+                            name: entry.staff.name,
+                            original: entry.staff.original,
+                            note: entry.note,
+                          },
+                        ]);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open character ${entry.character.name}`}
+                    >
                       <Text style={styles.staffName}>
                         {entry.character.name}
                       </Text>
                       {entry.note ? (
                         <Text style={styles.staffOriginal}>{entry.note}</Text>
                       ) : null}
-                    </View>
-                    <View style={{ alignItems: 'flex-end' }}>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.vaBtn}
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        hapticSelection();
+                        onOpenStaff({
+                          id: entry.staff.id,
+                          name: entry.staff.name,
+                          original: entry.staff.original,
+                        });
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open voice actor ${entry.staff.name}`}
+                    >
                       <Text style={styles.vaName}>{entry.staff.name}</Text>
                       {entry.staff.original ? (
                         <Text style={styles.staffOriginal}>
                           {entry.staff.original}
                         </Text>
                       ) : null}
-                    </View>
-                  </TouchableOpacity>
+                    </TouchableOpacity>
+                  </View>
                 ))}
               </View>
               {va.length > 40 && (
@@ -199,8 +239,12 @@ const styles = StyleSheet.create({
   staffNote: {
     color: colors.textSecondary,
     fontSize: 12,
-    maxWidth: '45%',
+    maxWidth: '40%',
     textAlign: 'right',
+  },
+  vaBtn: {
+    alignItems: 'flex-end',
+    paddingLeft: spacing.sm,
   },
   vaName: {
     color: colors.accent,

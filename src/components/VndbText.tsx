@@ -205,19 +205,22 @@ export function stripBBCodePreview(text?: string | null): string {
   return renderPlain(ast).replace(/\s+/g, ' ').trim();
 }
 
-export function parseInternalVndbLink(
-  rawHref?: string
-): { type: 'vn' | 'character'; id: string } | null {
+export type VndbLinkTarget = {
+  type: 'vn' | 'character' | 'staff';
+  id: string;
+};
+
+export function parseInternalVndbLink(rawHref?: string): VndbLinkTarget | null {
   if (!rawHref) return null;
   const trimmed = rawHref.trim();
   const match = trimmed.match(
-    /^(?:https?:\/\/(?:www\.)?vndb\.org)?\/([vc]\d+)(?:[/?#].*)?$/i
+    /^(?:https?:\/\/(?:www\.)?vndb\.org)?\/([vcs]\d+)(?:[/?#].*)?$/i
   );
   if (!match) return null;
   const id = match[1].toLowerCase();
-  return id.startsWith('v')
-    ? { type: 'vn', id }
-    : { type: 'character', id };
+  if (id.startsWith('v')) return { type: 'vn', id };
+  if (id.startsWith('c')) return { type: 'character', id };
+  return { type: 'staff', id };
 }
 
 interface VndbTextProps {
@@ -225,7 +228,7 @@ interface VndbTextProps {
   style?: StyleProp<TextStyle>;
   numberOfLines?: number;
   fallback?: string;
-  onNavigateVndbLink?: (target: { type: 'vn' | 'character'; id: string }) => void;
+  onNavigateVndbLink?: (target: VndbLinkTarget) => void;
 }
 
 export const VndbText: React.FC<VndbTextProps> = ({

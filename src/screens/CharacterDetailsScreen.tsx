@@ -89,9 +89,11 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
   }, [charQuery]);
 
   const handleVndbLink = useCallback(
-    (target: { type: 'vn' | 'character'; id: string }) => {
+    (target: { type: 'vn' | 'character' | 'staff'; id: string }) => {
       if (target.type === 'vn') {
         navigation.push('Details', { vnId: target.id });
+      } else if (target.type === 'staff') {
+        navigation.push('StaffDetails', { staffId: target.id });
       } else if (target.id !== charId) {
         navigation.push('CharacterDetails', { characterId: target.id });
       }
@@ -333,13 +335,35 @@ export const CharacterDetailsScreen: React.FC<CharacterDetailsProps> = ({
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.vaLabel}>Voiced By</Text>
-                  <Text style={styles.vaNames}>
-                    {voiceActors
-                      .map((v) =>
-                        v.original ? `${v.name} (${v.original})` : v.name
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                    {voiceActors.map((v, idx) =>
+                      v.id ? (
+                        <TouchableOpacity
+                          key={`${v.id}-${idx}`}
+                          onPress={() =>
+                            navigation.push('StaffDetails', {
+                              staffId: v.id!,
+                              staffName: v.name,
+                              staffOriginal: v.original,
+                            })
+                          }
+                          activeOpacity={0.75}
+                          style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Open voice actor ${v.name}`}
+                        >
+                          <Text style={[styles.vaNames, { color: colors.accent }]}>
+                            {v.original ? `${v.name} (${v.original})` : v.name}
+                          </Text>
+                          <ChevronRight color={colors.accent} size={13} />
+                        </TouchableOpacity>
+                      ) : (
+                        <Text key={`${v.name}-${idx}`} style={styles.vaNames}>
+                          {v.original ? `${v.name} (${v.original})` : v.name}
+                        </Text>
                       )
-                      .join(', ')}
-                  </Text>
+                    )}
+                  </View>
                 </View>
               </View>
             )}

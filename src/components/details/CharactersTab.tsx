@@ -17,6 +17,7 @@ import { formatCharacterRole } from '../../utils/vndbFormatters';
 import { colors, spacing, borderRadius } from '../../theme/colors';
 
 export interface VoiceActorInfo {
+  id?: string;
   name: string;
   original?: string | null;
   note?: string | null;

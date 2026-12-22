@@ -31,8 +31,10 @@ import {
   Character,
   ExtLink,
   Release,
+  VN,
   VNDetail,
   deleteUserListEntry,
+  fetchSimilarVNs,
   fetchUserListEntry,
   fetchVNCharacters,
   fetchVNDetails,
@@ -44,6 +46,7 @@ import { queryKeys } from '../query/queryClient';
 import { RootStackParamList } from '../navigation/types';
 import { FadeInView } from '../components/animations/FadeInView';
 import { SafeImage } from '../components/SafeImage';
+import { VndbLinkTarget } from '../components/VndbText';
 import { LightboxModal } from '../components/LightboxModal';
 import { SkeletonBox } from '../components/SkeletonLoader';
 import { OverviewTab } from '../components/details/OverviewTab';
@@ -228,6 +231,31 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       : 'Failed to load visual novel details'
     : null;
 
+  const topContentTagIds = useMemo(() => {
+    const tags = detail?.tags ?? [];
+    return [...tags]
+      .filter(
+        (t) =>
+          t.spoiler === 0 &&
+          !t.lie &&
+          t.category === 'cont' &&
+          t.rating >= 2.0
+      )
+      .sort((a, b) => b.rating - a.rating)
+      .slice(0, 2)
+      .map((t) => t.id);
+  }, [detail?.tags]);
+
+  const similarTagKey = topContentTagIds.join(',');
+  const similarQuery = useQuery({
+    queryKey: queryKeys.similarVNs(vnId, similarTagKey),
+    enabled: Boolean(vnId && topContentTagIds.length > 0),
+    queryFn: ({ signal }) =>
+      fetchSimilarVNs(vnId, topContentTagIds, 10, signal),
+    staleTime: 15 * 60 * 1000,
+  });
+  const similarVNs: VN[] = similarQuery.data ?? [];
+
   const quotes = quotesQuery.data?.results ?? [];
 
   const characters = useMemo(() => {
@@ -347,9 +375,11 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   );
 
   const handleVndbLink = useCallback(
-    (target: { type: 'vn' | 'character'; id: string }) => {
+    (target: VndbLinkTarget) => {
       if (target.type === 'vn') {
         if (target.id !== vnId) navigation.push('Details', { vnId: target.id });
+      } else if (target.type === 'staff') {
+        navigation.push('StaffDetails', { staffId: target.id });
       } else {
         navigation.push('CharacterDetails', { characterId: target.id });
       }
@@ -537,6 +567,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       if (!map[cId]) map[cId] = [];
       if (!map[cId].some((x) => x.name === entry.staff.name)) {
         map[cId].push({
+          id: entry.staff.id,
           name: entry.staff.name,
           original: entry.staff.original,
           note: entry.note,
@@ -917,6 +948,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   detail={detail}
                   screenshots={screenshots}
                   quotes={quotes}
+                  similarVNs={similarVNs}
                   cleanExtLinks={cleanExtLinks}
                   myListProps={{
                     isAuthenticated: Boolean(authToken),
@@ -948,6 +980,12 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   onOpenLanguage={handleOpenLanguage}
                   onOpenCharacter={(characterId) =>
                     navigation.push('CharacterDetails', { characterId })
+                  }
+                  onOpenSimilarVn={(similarVn) =>
+                    navigation.push('Details', {
+                      vn: similarVn,
+                      vnId: similarVn.id,
+                    })
                   }
                   onOpenVndbPage={handleOpenVndb}
                 />
@@ -1010,6 +1048,13 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                   staff={detail?.staff || []}
                   va={detail?.va || []}
                   loading={loadingDetail}
+                  onOpenStaff={(staffMember) =>
+                    navigation.push('StaffDetails', {
+                      staffId: staffMember.id,
+                      staffName: staffMember.name,
+                      staffOriginal: staffMember.original,
+                    })
+                  }
                   onOpenVoiceActorCharacter={(characterId, voiceActors) =>
                     navigation.navigate('CharacterDetails', {
                       characterId,

@@ -10,13 +10,16 @@ import { HomeScreen } from './src/screens/HomeScreen';
 import { SearchScreen } from './src/screens/SearchScreen';
 import { DetailsScreen } from './src/screens/DetailsScreen';
 import { CharacterDetailsScreen } from './src/screens/CharacterDetailsScreen';
+import { StaffDetailsScreen } from './src/screens/StaffDetailsScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { PreferencesProvider } from './src/context/PreferencesContext';
 import { AuthProvider } from './src/context/AuthContext';
 import { BookmarksProvider } from './src/context/BookmarksContext';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
+import { OfflineBanner } from './src/components/OfflineBanner';
 import { queryClient, queryPersistOptions } from './src/query/queryClient';
+import { navigationLinking } from './src/navigation/linking';
 import { MainTabParamList, RootStackParamList } from './src/navigation/types';
 import { colors } from './src/theme/colors';
 
@@ -106,7 +109,11 @@ export default function App() {
             <BookmarksProvider>
               <AuthProvider>
                 <StatusBar style="light" />
-                <NavigationContainer theme={AppDarkTheme}>
+                <OfflineBanner />
+                <NavigationContainer
+                  theme={AppDarkTheme}
+                  linking={navigationLinking}
+                >
                   <Stack.Navigator
                     screenOptions={{
                       headerShown: false,
@@ -118,6 +125,10 @@ export default function App() {
                     <Stack.Screen
                       name="CharacterDetails"
                       component={CharacterDetailsScreen}
+                    />
+                    <Stack.Screen
+                      name="StaffDetails"
+                      component={StaffDetailsScreen}
                     />
                   </Stack.Navigator>
                 </NavigationContainer>

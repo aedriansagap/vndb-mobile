@@ -2,7 +2,8 @@
   "expo": {
     "name": "VNDB Mobile",
     "slug": "vndb-mobile",
-    "version": "1.1.0",
+    "scheme": "vndbmobile",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -12,13 +13,29 @@
     },
     "android": {
       "package": "com.aedriansagap.vndbmobile",
+      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#09090F",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "data": [
+            { "scheme": "https", "host": "vndb.org", "pathPrefix": "/v" },
+            { "scheme": "https", "host": "www.vndb.org", "pathPrefix": "/v" },
+            { "scheme": "https", "host": "vndb.org", "pathPrefix": "/c" },
+            { "scheme": "https", "host": "www.vndb.org", "pathPrefix": "/c" },
+            { "scheme": "https", "host": "vndb.org", "pathPrefix": "/s" },
+            { "scheme": "https", "host": "www.vndb.org", "pathPrefix": "/s" }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
