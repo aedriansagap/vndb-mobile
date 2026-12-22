@@ -370,6 +370,22 @@ export const StaffDetailsScreen: React.FC<StaffDetailsProps> = ({
                 color={colors.primary}
                 style={{ marginTop: spacing.lg }}
               />
+            ) : worksQuery.isError && works.length === 0 ? (
+              <View style={styles.errorBox}>
+                <AlertCircle color={colors.error} size={22} />
+                <Text style={styles.errorText}>
+                  {worksQuery.error instanceof Error
+                    ? worksQuery.error.message
+                    : 'Failed to load credited visual novels'}
+                </Text>
+                <TouchableOpacity
+                  style={styles.retryBtn}
+                  onPress={() => worksQuery.refetch()}
+                >
+                  <RefreshCw color="#FFF" size={14} />
+                  <Text style={styles.retryText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
             ) : works.length === 0 ? (
               <Text style={styles.emptyText}>
                 No staff visual novel credits found.
@@ -457,6 +473,22 @@ export const StaffDetailsScreen: React.FC<StaffDetailsProps> = ({
                 color={colors.primary}
                 style={{ marginTop: spacing.lg }}
               />
+            ) : voicedQuery.isError && voicedChars.length === 0 ? (
+              <View style={styles.errorBox}>
+                <AlertCircle color={colors.error} size={22} />
+                <Text style={styles.errorText}>
+                  {voicedQuery.error instanceof Error
+                    ? voicedQuery.error.message
+                    : 'Failed to load voiced characters'}
+                </Text>
+                <TouchableOpacity
+                  style={styles.retryBtn}
+                  onPress={() => voicedQuery.refetch()}
+                >
+                  <RefreshCw color="#FFF" size={14} />
+                  <Text style={styles.retryText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
             ) : voicedChars.length === 0 ? (
               <Text style={styles.emptyText}>
                 No voiced character roles listed.

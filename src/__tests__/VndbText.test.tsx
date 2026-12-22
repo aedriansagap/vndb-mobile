@@ -27,11 +27,15 @@ describe('VndbText BBCode parser & component', () => {
     expect(preview).not.toContain('ending');
   });
 
-  it('parses internal VN and character links accurately', () => {
+  it('parses internal VN, character, and staff links accurately', () => {
     expect(parseInternalVndbLink('/v2016')).toEqual({ type: 'vn', id: 'v2016' });
     expect(parseInternalVndbLink('https://vndb.org/c42')).toEqual({
       type: 'character',
       id: 'c42',
+    });
+    expect(parseInternalVndbLink('/s61')).toEqual({
+      type: 'staff',
+      id: 's61',
     });
     expect(parseInternalVndbLink('https://www.vndb.org/V11?tab=1')).toEqual({
       type: 'vn',
@@ -68,13 +72,16 @@ describe('VndbText BBCode parser & component', () => {
 
     await render(
       <VndbText
-        text="See [url=/v2002]Steins;Gate[/url] and [url=//example.com/docs]Docs[/url]"
+        text="See [url=/v2002]Steins;Gate[/url], [url=/s61]Kana Hanazawa[/url], and [url=//example.com/docs]Docs[/url]"
         onNavigateVndbLink={onNavigate}
       />
     );
 
     await fireEvent.press(screen.getByText('Steins;Gate'));
     expect(onNavigate).toHaveBeenCalledWith({ type: 'vn', id: 'v2002' });
+
+    await fireEvent.press(screen.getByText('Kana Hanazawa'));
+    expect(onNavigate).toHaveBeenCalledWith({ type: 'staff', id: 's61' });
 
     await fireEvent.press(screen.getByText('Docs'));
     expect(openUrlSpy).toHaveBeenCalledWith('https://example.com/docs');

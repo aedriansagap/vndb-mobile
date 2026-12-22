@@ -30,28 +30,29 @@
 
 ### Advanced Search & Filtering (`Search`)
 - **Dual Search Modes**: Search across both **Visual Novels** and **Characters** with debounced queries and infinite pagination.
-- **Multi-Facet Filter Sheet**: Filter visual novels by **Sort Order** (Relevance, Top Rated, Most Popular, Newest, Title A–Z), **Playtime Length**, **Language**, **Platform**, **Developer**, **Development Status**, and live-searched **VNDB Tags**.
-- **Quick Collections & History**: One-tap discovery presets (e.g., *English Classics*, *Mystery & Suspense*, *Sci-Fi Epics*, *Short & Sweet*, *Nintendo Switch*) and persisted recent search history.
+- **Multi-Facet Filter Sheet**: Filter visual novels by **Sort Order** (Relevance, Top Rated, Most Popular, Newest, Title A–Z), **Multi-Tag Include (`+`) & Exclude (`−`)**, **Release Era / Year Range**, **Minimum Rating** (`7.0+` to `8.5+`), **Playtime Length**, **Language**, **Platform**, **Developer**, and **Development Status**.
+- **Quick Collections & History**: One-tap discovery presets (e.g., *English Classics*, *Mystery & Suspense*, *Sci-Fi Epics*, *Short & Sweet*, *2020s Masterpieces*, *Nintendo Switch*) and persisted recent search history.
 
 ### Comprehensive Visual Novel Details (`Details`)
 - **Editorial Header & Metrics Strip**: Backdrop cover with floating poster lockup, development status pill, Bayesian rating & vote count, exact average playtime, formatted release date, and language count—plus **Offline Bookmark**, native **Share**, and **Open on VNDB** actions.
 - **Personal List Card (`MyListCard`)**: Update reading status (`Playing`, `Finished`, `Stalled`, `Dropped`, `Wishlist`, `Blacklist`), toggle custom VNDB labels, rate with **0.1 decimal precision** (`1.0`–`10.0` via whole-score pills plus `−0.5` / `−0.1` / `+0.1` / `+0.5` fine-tuning), edit personal notes, or remove entries.
 - **Overview Tab**:
-  - **Stack-Based VNDB BBCode Synopsis**: Safely renders `[b]`, `[i]`, `[u]`, `[s]`, `[url]`, `[quote]`, `[code]`, internal VN/character links, and nested tap-to-reveal `[spoiler]` blocks.
+  - **Stack-Based VNDB BBCode Synopsis**: Safely renders `[b]`, `[i]`, `[u]`, `[s]`, `[url]`, `[quote]`, `[code]`, internal VN/character/staff links, and nested tap-to-reveal `[spoiler]` blocks.
   - **Swipeable Screenshot Gallery & Lightbox**: Horizontal preview carousel with full-screen swipeable lightbox viewer showing image index and resolution.
+  - **Similar Visual Novels**: Tag-driven horizontal poster rail surfacing related highly rated visual novels.
   - **Structured Metadata**: Tappable developers, languages, platforms, VNDB ID, aliases, Bayesian vs. raw average rating breakdown, playtime vote breakdown, external links, and top community quotes with tappable character links.
 - **Lazy-Loaded Cast & Releases Tabs**: Cast (role-filtered characters paired with Seiyuu) and Releases (*All*, *Official*, *English*, *Patches* with age ratings, MTL indicators, voicing, engine, and links) fetch on demand when selected to stay responsive and preserve VNDB rate limits.
-- **Tags, Staff & Related Tabs**: Categorized tag score bars with spoiler filtering, role-grouped staff credits and voice cast directory, and stackable navigation into sequels, prequels, fandiscs, and side stories.
+- **Tags, Staff & Related Tabs**: Categorized tag score bars with spoiler filtering, role-grouped tappable staff credits and voice cast directory, and stackable navigation into sequels, prequels, fandiscs, and side stories.
 
-### Character Dossiers (`CharacterDetails`)
-- **Full Character Profile**: Portrait art, romanized & original script names, aliases, and voice actor banner.
-- **Biographical & Physical Stats**: Age, birthday, gender/sex (spoiler-aware), blood type, height, weight, and measurements/cup size when available.
-- **Categorized Traits & Appearances**: Grouped VNDB traits with live spoiler controls and tappable VN appearance cards.
+### Character & Staff / Seiyuu Dossiers (`CharacterDetails`, `StaffDetails`)
+- **Full Character Profile**: Portrait art, romanized & original script names, aliases, tappable voice actor banner, biographical & physical stats, categorized traits with live spoiler controls, and tappable VN appearance cards.
+- **Staff & Seiyuu Dossier**: Dedicated `POST /staff` profile with biography (`VndbText`), aliases, external links, paginated **Credited Visual Novels** (with role badges), and paginated **Voiced Characters** (with character portraits).
 
-### Personal Lists, Offline Bookmarks & Preferences (`Profile`)
-- **VNDB Account Integration**: Authenticate via a personal VNDB API token to view list stats (finished count, voted count, average score, logged playtime), filter by built-in and custom VNDB labels with live counts, search locally across your loaded list, and sort by recency, personal score, global rating, or title.
-- **Offline Bookmarks**: Bookmark any visual novel locally on-device—available even without signing in or while offline.
-- **Offline-First Query Cache**: Public VNDB browse/detail queries persist across app restarts via TanStack Query + `AsyncStorage` (24-hour cache), while private user list queries stay memory-only.
+### Personal Lists, Score Distribution, Offline Mode & Deep Linking (`Profile`)
+- **VNDB Account Integration**: Authenticate via a personal VNDB API token to view list stats (finished count, voted count, average score, logged playtime), a `1–10` **Score Distribution** histogram, filter by built-in and custom VNDB labels with live counts, search locally across your loaded list, and sort by recency, personal score, global rating, or title.
+- **Offline Bookmarks & Network Banner**: Bookmark any visual novel locally on-device—available even without signing in or while offline—accompanied by a live `expo-network` offline indicator banner.
+- **Offline-First Query Cache & Reset**: Public VNDB browse/detail queries persist across app restarts via TanStack Query + `AsyncStorage` (24-hour cache), with one-tap **Clear Offline Cache** in Preferences while private user list queries stay memory-only.
+- **Deep Linking**: Open `vndbmobile://v...`, `/c...`, `/s...` and `https://vndb.org/v...`, `/c...`, `/s...` links directly inside the app.
 - **Content Safety & Spoiler Controls**: Persistent **Safe Mode** (blurs covers and screenshots flagged for sexual or graphic violence with optional tap-to-reveal) and configurable **Default Spoiler Level**.
 
 ---
@@ -63,9 +64,9 @@
 | **Framework** | [Expo](https://docs.expo.dev/versions/v56.0.0/) & [React Native](https://reactnative.dev/) | SDK `~56.0.24` / RN `0.85.3` |
 | **Language** | [TypeScript](https://www.typescriptlang.org/) (`strict: true`) | `~6.0.3` |
 | **Data & Offline Cache** | [TanStack Query](https://tanstack.com/query/latest) + `AsyncStorage` persister | `^5.108` |
-| **Media & Feedback** | `expo-image`, `expo-linear-gradient`, `expo-haptics`, `expo-status-bar` | SDK 56 |
+| **Media, Network & Feedback** | `expo-image`, `expo-network`, `expo-linear-gradient`, `expo-haptics`, `expo-status-bar` | SDK 56 |
 | **Secure Storage** | `expo-secure-store` (token storage) + `@react-native-async-storage/async-storage` | `~56.0.4` / `2.2.0` |
-| **Navigation** | [React Navigation v7](https://reactnavigation.org/) (`native`, `native-stack`, `bottom-tabs`) | `^7.x` |
+| **Navigation & Deep Links** | [React Navigation v7](https://reactnavigation.org/) (`native`, `native-stack`, `bottom-tabs`) | `^7.x` |
 | **Icons** | [Lucide React Native](https://lucide.dev/) (`lucide-react-native` + `react-native-svg`) | `^1.18.0` |
 | **Testing** | [Jest](https://jestjs.io/) (`jest-expo`) & [React Native Testing Library v14](https://callstack.github.io/react-native-testing-library/) | `~29.7` / `^14.1` |
 | **Backend API** | [VNDB Kana API v2](https://api.vndb.org/kana) (`https://api.vndb.org/kana`) | REST / JSON |
@@ -81,8 +82,8 @@ vndb-mobile/
 │   └── android-release.yml              # Standalone Android APK build & GitHub Release workflow
 ├── docs/
 │   └── RELEASE_SIGNING.md               # Production Android keystore signing setup guide
-├── App.tsx                              # Root providers (ErrorBoundary, PersistQueryClient, Auth, Preferences, Bookmarks, Navigation)
-├── app.json                             # Expo SDK 56 app configuration
+├── App.tsx                              # Root providers, OfflineBanner, deep linking & stack navigation
+├── app.json                             # Expo SDK 56 app configuration, scheme & Android intent filters
 ├── jest.setup.ts                        # Global Jest mocks for Expo & native modules
 ├── package.json                         # Dependencies, scripts & Jest configuration
 ├── tsconfig.json                        # Strict TypeScript 6 configuration
@@ -92,6 +93,7 @@ vndb-mobile/
     ├── components/
     │   ├── ErrorBoundary.tsx            # Root crash fallback with recovery action
     │   ├── LightboxModal.tsx            # Fullscreen swipeable screenshot viewer modal
+    │   ├── OfflineBanner.tsx            # Live expo-network offline indicator banner
     │   ├── SafeImage.tsx                # expo-image wrapper with NSFW/violence blur guard
     │   ├── SkeletonLoader.tsx           # Pulsing loading skeleton components
     │   ├── VnCard.tsx                   # 2-column visual novel poster card
@@ -99,28 +101,39 @@ vndb-mobile/
     │   ├── animations/
     │   │   ├── FadeInView.tsx           # Staggered entrance fade/slide animation
     │   │   └── ScaleButton.tsx          # Tactile spring-pressable wrapper
-    │   └── details/
-    │       ├── MyListCard.tsx           # Status, custom labels, 0.1 decimal score & notes editor
-    │       ├── OverviewTab.tsx          # Synopsis, screenshots, metadata, links & quotes
-    │       ├── CharactersTab.tsx        # Role-filtered cast & Seiyuu list
-    │       ├── ReleasesTab.tsx          # Filterable release cards
-    │       ├── TagsTab.tsx              # Category/spoiler filtered tag score list
-    │       ├── StaffTab.tsx             # Grouped staff credits & voice cast directory
-    │       └── RelatedTab.tsx           # Related visual novels list
+    │   ├── details/
+    │   │   ├── MyListCard.tsx           # Status, custom labels, 0.1 decimal score & notes editor
+    │   │   ├── OverviewTab.tsx          # Synopsis, screenshots, Similar VNs, metadata, links & quotes
+    │   │   ├── CharactersTab.tsx        # Role-filtered cast & Seiyuu list
+    │   │   ├── ReleasesTab.tsx          # Filterable release cards
+    │   │   ├── TagsTab.tsx              # Category/spoiler filtered tag score list
+    │   │   ├── StaffTab.tsx             # Grouped tappable staff credits & voice cast directory
+    │   │   └── RelatedTab.tsx           # Related visual novels list
+    │   ├── search/
+    │   │   ├── SearchFilterModal.tsx    # Multi-tag include/exclude, year range, rating & facet filters
+    │   │   └── CharacterResultCard.tsx  # Character search result card
+    │   └── profile/
+    │       ├── TokenLoginCard.tsx       # VNDB personal access token login card
+    │       ├── PreferencesModal.tsx     # Safe Mode, spoiler level, search history & cache reset
+    │       ├── ScoreDistributionBar.tsx # Compact 1–10 personal rating histogram
+    │       ├── UserListRow.tsx          # Personal VNDB list entry card
+    │       └── BookmarkRow.tsx          # Offline saved bookmark card
     ├── context/
     │   ├── AuthContext.tsx              # VNDB token lifecycle, authinfo & user labels
     │   ├── BookmarksContext.tsx         # Persistent offline VN bookmarks
     │   └── PreferencesContext.tsx       # Persistent Safe Mode, spoiler level & search history
     ├── navigation/
+    │   ├── linking.ts                   # vndbmobile:// & vndb.org deep link path parser & config
     │   └── types.ts                     # Strongly typed React Navigation v7 param lists
     ├── query/
-    │   └── queryClient.ts               # TanStack Query client & offline AsyncStorage persistence policy
+    │   └── queryClient.ts               # TanStack Query client, cache reset & AsyncStorage persistence
     ├── screens/
     │   ├── HomeScreen.tsx               # Discover hub (categories, spotlight, quotes, grid)
-    │   ├── SearchScreen.tsx             # VN & Character search + multi-facet filter sheet
+    │   ├── SearchScreen.tsx             # VN & Character search coordinator
     │   ├── DetailsScreen.tsx            # Visual Novel detail coordinator
     │   ├── CharacterDetailsScreen.tsx   # Full character dossier, traits & appearances
-    │   └── ProfileScreen.tsx            # VNDB token auth, user dashboard, bookmarks & preferences
+    │   ├── StaffDetailsScreen.tsx       # Staff & Seiyuu dossier, credited VNs & voiced roles
+    │   └── ProfileScreen.tsx            # VNDB dashboard, bookmarks & preferences coordinator
     ├── theme/
     │   └── colors.ts                    # Obsidian dark palette, spacing, radii & typography
     ├── utils/
@@ -206,7 +219,7 @@ On iOS and Android, your token is stored securely in the system keystore/keychai
 
 This application is an unofficial client powered by the public **[VNDB Kana API v2](https://api.vndb.org/kana)**.
 
-- **Endpoints used**: `POST /vn`, `POST /character`, `POST /release`, `POST /tag`, `POST /quote`, `GET /stats`, `GET /user`, `GET /authinfo`, `GET /ulist_labels`, `POST /ulist`, `PATCH /ulist/{id}`, and `DELETE /ulist/{id}`.
+- **Endpoints used**: `POST /vn`, `POST /character`, `POST /staff`, `POST /release`, `POST /tag`, `POST /quote`, `GET /stats`, `GET /user`, `GET /authinfo`, `GET /ulist_labels`, `POST /ulist`, `PATCH /ulist/{id}`, and `DELETE /ulist/{id}`.
 - **Rate Limits**: VNDB allows up to 200 requests per 5 minutes for non-commercial use. Search inputs are debounced, tabs lazy-load heavy queries, and TanStack Query persists public responses offline for 24 hours to minimize redundant API calls.
 - All visual novel metadata and artwork belong to their respective creators and are provided under the [VNDB Data License](https://vndb.org/d11).
 
