@@ -8,10 +8,6 @@ import {
   ActivityIndicator,
   TouchableOpacity,
   ScrollView,
-  Modal,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useInfiniteQuery } from '@tanstack/react-query';
@@ -19,13 +15,16 @@ import {
   AlertCircle,
   BookOpen,
   Building2,
+  Calendar,
   Clock,
   Compass,
+  Minus,
   RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Tag as TagIcon,
   User as UserIcon,
   X,
@@ -35,24 +34,25 @@ import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   Character,
-  Tag,
   VN,
   searchCharacters,
-  searchTags,
   searchVNsAdvanced,
 } from '../api/vndb';
 import { queryKeys } from '../query/queryClient';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { VnCard } from '../components/VnCard';
-import { SafeImage } from '../components/SafeImage';
 import { ScaleButton } from '../components/animations/ScaleButton';
 import { VnGridSkeleton } from '../components/SkeletonLoader';
+import { CharacterResultCard } from '../components/search/CharacterResultCard';
+import {
+  SearchFilterModal,
+  SearchFilterState,
+  SortOption,
+  TagSelection,
+} from '../components/search/SearchFilterModal';
 import { usePreferences } from '../context/PreferencesContext';
 import {
-  FILTER_LANGUAGES,
   FILTER_LENGTHS,
-  FILTER_PLATFORMS,
-  formatCharacterRole,
   formatDevStatus,
   formatLanguage,
   formatPlatform,
@@ -65,15 +65,6 @@ type SearchScreenProps = CompositeScreenProps<
 >;
 
 type SearchMode = 'vn' | 'character';
-type SortOption = 'searchrank' | 'rating' | 'votecount' | 'released' | 'title';
-
-const SORT_OPTIONS: { id: SortOption; label: string }[] = [
-  { id: 'rating', label: 'Top Rated' },
-  { id: 'votecount', label: 'Most Popular' },
-  { id: 'released', label: 'Newest' },
-  { id: 'title', label: 'Title A–Z' },
-  { id: 'searchrank', label: 'Relevance' },
-];
 
 const DISCOVERY_PRESETS: {
   title: string;
@@ -83,7 +74,10 @@ const DISCOVERY_PRESETS: {
     language?: string | null;
     platform?: string | null;
     length?: number | null;
-    tag?: { id: string; name: string } | null;
+    tag?: TagSelection | null;
+    minYear?: number | null;
+    maxYear?: number | null;
+    minRating?: number | null;
     sort?: SortOption;
   };
 }[] = [
@@ -112,10 +106,10 @@ const DISCOVERY_PRESETS: {
     apply: { length: 2, sort: 'rating' },
   },
   {
-    title: 'Fantasy Worlds',
-    subtitle: 'Magic, lore & adventure',
+    title: '2020s Masterpieces',
+    subtitle: '8.0+ rated modern gems',
     color: colors.gold,
-    apply: { tag: { id: 'g2', name: 'Fantasy' }, sort: 'rating' },
+    apply: { minYear: 2020, minRating: 8.0, sort: 'rating' },
   },
   {
     title: 'Nintendo Switch',
@@ -124,6 +118,18 @@ const DISCOVERY_PRESETS: {
     apply: { platform: 'swi', sort: 'rating' },
   },
 ];
+
+function formatYearRangeLabel(
+  minYear: number | null,
+  maxYear: number | null
+): string | null {
+  if (minYear !== null && maxYear !== null) {
+    return minYear === maxYear ? `${minYear}` : `${minYear}–${maxYear}`;
+  }
+  if (minYear !== null) return `${minYear}+`;
+  if (maxYear !== null) return `≤ ${maxYear}`;
+  return null;
+}
 
 export const SearchScreen: React.FC<SearchScreenProps> = ({
   navigation,
@@ -147,34 +153,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const [language, setLanguage] = useState<string | null>(null);
   const [length, setLength] = useState<number | null>(null);
   const [devStatus, setDevStatus] = useState<number | null>(null);
-  const [selectedTag, setSelectedTag] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
-  const [selectedProducer, setSelectedProducer] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
-
-  // Staged draft state for Filter Modal (prevents firing API calls until Apply is tapped)
+  const [includeTags, setIncludeTags] = useState<TagSelection[]>([]);
+  const [excludeTags, setExcludeTags] = useState<TagSelection[]>([]);
+  const [minYear, setMinYear] = useState<number | null>(null);
+  const [maxYear, setMaxYear] = useState<number | null>(null);
+  const [minRating, setMinRating] = useState<number | null>(null);
+  const [selectedProducer, setSelectedProducer] =
+    useState<TagSelection | null>(null);
   const [filterModalVisible, setFilterModalVisible] = useState(false);
-  const [draftSort, setDraftSort] = useState<SortOption>('rating');
-  const [draftSortExplicit, setDraftSortExplicit] = useState(false);
-  const [draftPlatform, setDraftPlatform] = useState<string | null>(null);
-  const [draftLanguage, setDraftLanguage] = useState<string | null>(null);
-  const [draftLength, setDraftLength] = useState<number | null>(null);
-  const [draftDevStatus, setDraftDevStatus] = useState<number | null>(null);
-  const [draftTag, setDraftTag] = useState<{ id: string; name: string } | null>(
-    null
-  );
-  const [draftProducer, setDraftProducer] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
-
-  const [tagQuery, setTagQuery] = useState('');
-  const [tagResults, setTagResults] = useState<Tag[]>([]);
-  const [loadingTags, setLoadingTags] = useState(false);
 
   // Debounce free-text input before triggering cached TanStack Query requests
   useEffect(() => {
@@ -208,14 +194,20 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     setMode('vn');
     setQuery(nextQuery);
     setDebouncedQuery(nextQuery.trim());
-    setSelectedTag(
+    setIncludeTags(
       params.initialTagId
-        ? {
-            id: params.initialTagId,
-            name: params.initialTagName || params.initialTagId,
-          }
-        : null
+        ? [
+            {
+              id: params.initialTagId,
+              name: params.initialTagName || params.initialTagId,
+            },
+          ]
+        : []
     );
+    setExcludeTags([]);
+    setMinYear(null);
+    setMaxYear(null);
+    setMinRating(null);
     setPlatform(params.initialPlatform ?? null);
     setLanguage(params.initialLanguage ?? null);
     setSelectedProducer(
@@ -238,27 +230,23 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     if (language) count++;
     if (length) count++;
     if (devStatus !== null) count++;
-    if (selectedTag) count++;
+    count += includeTags.length;
+    count += excludeTags.length;
+    if (minYear !== null || maxYear !== null) count++;
+    if (minRating !== null) count++;
     if (selectedProducer) count++;
     return count;
-  }, [platform, language, length, devStatus, selectedTag, selectedProducer]);
-
-  const draftFilterCount = useMemo(() => {
-    let count = 0;
-    if (draftPlatform) count++;
-    if (draftLanguage) count++;
-    if (draftLength) count++;
-    if (draftDevStatus !== null) count++;
-    if (draftTag) count++;
-    if (draftProducer) count++;
-    return count;
   }, [
-    draftPlatform,
-    draftLanguage,
-    draftLength,
-    draftDevStatus,
-    draftTag,
-    draftProducer,
+    platform,
+    language,
+    length,
+    devStatus,
+    includeTags.length,
+    excludeTags.length,
+    minYear,
+    maxYear,
+    minRating,
+    selectedProducer,
   ]);
 
   const hasActiveSearch =
@@ -269,6 +257,15 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       ? 'searchrank'
       : sort;
 
+  const includeTagIds = useMemo(
+    () => includeTags.map((t) => t.id),
+    [includeTags]
+  );
+  const excludeTagIds = useMemo(
+    () => excludeTags.map((t) => t.id),
+    [excludeTags]
+  );
+
   const vnSearchParams = useMemo(
     () => ({
       query: debouncedQuery,
@@ -276,7 +273,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       platform,
       language,
       length,
-      tagId: selectedTag?.id || null,
+      includeTagIds,
+      excludeTagIds,
+      minYear,
+      maxYear,
+      minRating,
       producerId: selectedProducer?.id || null,
       devStatus,
     }),
@@ -286,7 +287,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       platform,
       language,
       length,
-      selectedTag?.id,
+      includeTagIds,
+      excludeTagIds,
+      minYear,
+      maxYear,
+      minRating,
       selectedProducer?.id,
       devStatus,
     ]
@@ -360,85 +365,67 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       : 'Failed to load more results'
     : null;
 
-  // Tag live search inside filter modal with AbortController
-  useEffect(() => {
-    if (!filterModalVisible) return;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      if (tagQuery.trim().length < 2) {
-        setTagResults([]);
-        return;
-      }
-      try {
-        setLoadingTags(true);
-        const data = await searchTags(tagQuery.trim(), controller.signal);
-        if (!controller.signal.aborted) {
-          setTagResults(data.results);
-        }
-      } catch {
-        if (!controller.signal.aborted) {
-          setTagResults([]);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingTags(false);
-        }
-      }
-    }, 320);
+  const filterState: SearchFilterState = useMemo(
+    () => ({
+      sort,
+      sortExplicit,
+      platform,
+      language,
+      length,
+      devStatus,
+      includeTags,
+      excludeTags,
+      minYear,
+      maxYear,
+      minRating,
+      producer: selectedProducer,
+    }),
+    [
+      sort,
+      sortExplicit,
+      platform,
+      language,
+      length,
+      devStatus,
+      includeTags,
+      excludeTags,
+      minYear,
+      maxYear,
+      minRating,
+      selectedProducer,
+    ]
+  );
 
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [tagQuery, filterModalVisible]);
-
-  const openFilterModal = () => {
-    setDraftSort(sort);
-    setDraftSortExplicit(sortExplicit);
-    setDraftPlatform(platform);
-    setDraftLanguage(language);
-    setDraftLength(length);
-    setDraftDevStatus(devStatus);
-    setDraftTag(selectedTag);
-    setDraftProducer(selectedProducer);
-    setTagQuery('');
-    setTagResults([]);
-    setFilterModalVisible(true);
-  };
-
-  const applyDraftFilters = () => {
-    setSort(draftSort);
-    setSortExplicit(draftSortExplicit);
-    setPlatform(draftPlatform);
-    setLanguage(draftLanguage);
-    setLength(draftLength);
-    setDevStatus(draftDevStatus);
-    setSelectedTag(draftTag);
-    setSelectedProducer(draftProducer);
+  const handleApplyFilters = useCallback((next: SearchFilterState) => {
+    setSort(next.sort);
+    setSortExplicit(next.sortExplicit);
+    setPlatform(next.platform);
+    setLanguage(next.language);
+    setLength(next.length);
+    setDevStatus(next.devStatus);
+    setIncludeTags(next.includeTags);
+    setExcludeTags(next.excludeTags);
+    setMinYear(next.minYear);
+    setMaxYear(next.maxYear);
+    setMinRating(next.minRating);
+    setSelectedProducer(next.producer);
     setFilterModalVisible(false);
-  };
+  }, []);
 
-  const resetDraftFilters = () => {
-    setDraftPlatform(null);
-    setDraftLanguage(null);
-    setDraftLength(null);
-    setDraftDevStatus(null);
-    setDraftTag(null);
-    setDraftProducer(null);
-    setDraftSort('rating');
-    setDraftSortExplicit(false);
-  };
-
-  const resetAllFilters = () => {
+  const resetAllFilters = useCallback(() => {
     setPlatform(null);
     setLanguage(null);
     setLength(null);
     setDevStatus(null);
-    setSelectedTag(null);
+    setIncludeTags([]);
+    setExcludeTags([]);
+    setMinYear(null);
+    setMaxYear(null);
+    setMinRating(null);
     setSelectedProducer(null);
     setSort('rating');
     setSortExplicit(false);
-  };
+  }, []);
 
   const applyPreset = (preset: (typeof DISCOVERY_PRESETS)[number]) => {
     setMode('vn');
@@ -447,7 +434,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     setPlatform(preset.apply.platform ?? null);
     setLanguage(preset.apply.language ?? null);
     setLength(preset.apply.length ?? null);
-    setSelectedTag(preset.apply.tag ?? null);
+    setIncludeTags(preset.apply.tag ? [preset.apply.tag] : []);
+    setExcludeTags([]);
+    setMinYear(preset.apply.minYear ?? null);
+    setMaxYear(preset.apply.maxYear ?? null);
+    setMinRating(preset.apply.minRating ?? null);
     setSelectedProducer(null);
     setDevStatus(null);
     setSort(preset.apply.sort ?? 'rating');
@@ -480,12 +471,36 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     [commitRecentSearch, navigation]
   );
 
+  const handleOpenCharacter = useCallback(
+    (character: Character) => {
+      commitRecentSearch();
+      navigation.navigate('CharacterDetails', {
+        character,
+        characterId: character.id,
+      });
+    },
+    [commitRecentSearch, navigation]
+  );
+
   const renderVnItem = useCallback(
     ({ item, index }: { item: VN; index: number }) => (
       <VnCard vn={item} index={index} onPressVn={handleOpenVn} />
     ),
     [handleOpenVn]
   );
+
+  const renderCharacterItem = useCallback(
+    ({ item }: { item: Character }) => (
+      <CharacterResultCard
+        character={item}
+        defaultSpoilerLevel={defaultSpoilerLevel}
+        onPress={handleOpenCharacter}
+      />
+    ),
+    [defaultSpoilerLevel, handleOpenCharacter]
+  );
+
+  const yearRangeLabel = formatYearRangeLabel(minYear, maxYear);
 
   const renderDiscoveryEmptyState = () => (
     <ScrollView
@@ -648,7 +663,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 styles.filterTrigger,
                 activeFilterCount > 0 && styles.filterTriggerActive,
               ]}
-              onPress={openFilterModal}
+              onPress={() => setFilterModalVisible(true)}
               activeOpacity={0.8}
               accessibilityRole="button"
               accessibilityLabel="Open filter and sort options"
@@ -659,7 +674,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               />
               {activeFilterCount > 0 && (
                 <View style={styles.filterBadge}>
-                  <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                  <Text style={styles.filterBadgeText}>
+                    {activeFilterCount}
+                  </Text>
                 </View>
               )}
             </TouchableOpacity>
@@ -673,16 +690,61 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.activeChipsRow}
           >
-            {selectedTag && (
+            {includeTags.map((tag) => (
               <TouchableOpacity
+                key={`inc-${tag.id}`}
                 style={[styles.activeChip, styles.activeChipTag]}
-                onPress={() => setSelectedTag(null)}
+                onPress={() =>
+                  setIncludeTags((prev) => prev.filter((t) => t.id !== tag.id))
+                }
               >
                 <TagIcon color={colors.primary} size={12} />
-                <Text style={styles.activeChipText}>{selectedTag.name}</Text>
+                <Text style={styles.activeChipText}>{tag.name}</Text>
+                <X color={colors.textMuted} size={12} />
+              </TouchableOpacity>
+            ))}
+
+            {excludeTags.map((tag) => (
+              <TouchableOpacity
+                key={`exc-${tag.id}`}
+                style={[styles.activeChip, styles.activeChipExclude]}
+                onPress={() =>
+                  setExcludeTags((prev) => prev.filter((t) => t.id !== tag.id))
+                }
+              >
+                <Minus color={colors.error} size={12} />
+                <Text style={styles.activeChipExcludeText}>{tag.name}</Text>
+                <X color={colors.textMuted} size={12} />
+              </TouchableOpacity>
+            ))}
+
+            {yearRangeLabel && (
+              <TouchableOpacity
+                style={styles.activeChip}
+                onPress={() => {
+                  setMinYear(null);
+                  setMaxYear(null);
+                }}
+              >
+                <Calendar color={colors.secondary} size={12} />
+                <Text style={styles.activeChipText}>{yearRangeLabel}</Text>
                 <X color={colors.textMuted} size={12} />
               </TouchableOpacity>
             )}
+
+            {minRating !== null && (
+              <TouchableOpacity
+                style={[styles.activeChip, styles.activeChipRating]}
+                onPress={() => setMinRating(null)}
+              >
+                <Star color={colors.gold} size={12} fill={colors.gold} />
+                <Text style={styles.activeChipRatingText}>
+                  {minRating.toFixed(1)}+
+                </Text>
+                <X color={colors.textMuted} size={12} />
+              </TouchableOpacity>
+            )}
+
             {selectedProducer && (
               <TouchableOpacity
                 style={[styles.activeChip, styles.activeChipTag]}
@@ -867,340 +929,18 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               <View style={{ height: spacing.lg }} />
             )
           }
-          renderItem={({ item }) => {
-            // Respect user's spoiler threshold when previewing character VN appearances
-            const firstVn = (item.vns || []).find(
-              (v) => v.spoiler <= defaultSpoilerLevel
-            );
-            const roleInfo = firstVn
-              ? formatCharacterRole(firstVn.role)
-              : null;
-            return (
-              <ScaleButton
-                style={styles.charRowCard}
-                onPress={() => {
-                  commitRecentSearch();
-                  navigation.navigate('CharacterDetails', {
-                    character: item,
-                    characterId: item.id,
-                  });
-                }}
-              >
-                <SafeImage
-                  uri={item.image?.url}
-                  sexual={item.image?.sexual}
-                  violence={item.image?.violence}
-                  style={styles.charAvatar}
-                  compactBadge
-                />
-                <View style={styles.charRowBody}>
-                  <Text style={styles.charName} numberOfLines={1}>
-                    {item.name}
-                  </Text>
-                  {item.original ? (
-                    <Text style={styles.charOriginal} numberOfLines={1}>
-                      {item.original}
-                    </Text>
-                  ) : null}
-                  {firstVn ? (
-                    <View style={styles.charVnRow}>
-                      <Text style={styles.charVnTitle} numberOfLines={1}>
-                        {firstVn.title}
-                      </Text>
-                      {roleInfo ? (
-                        <View style={styles.charRolePill}>
-                          <Text style={styles.charRoleText}>
-                            {roleInfo.label}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
-                </View>
-              </ScaleButton>
-            );
-          }}
+          renderItem={renderCharacterItem}
         />
       )}
 
-      {/* Filter Modal (staged draft state — applies on confirm) */}
-      <Modal
+      {/* Modular Filter Modal (staged draft state — applies on confirm) */}
+      <SearchFilterModal
         visible={filterModalVisible}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setFilterModalVisible(false)}
-      >
-        <KeyboardAvoidingView
-          style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setFilterModalVisible(false)}
-          />
-          <View
-            style={[
-              styles.modalSheet,
-              { paddingBottom: Math.max(insets.bottom, spacing.md) },
-            ]}
-          >
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Filter & Sort</Text>
-              <View style={styles.modalHeaderActions}>
-                {draftFilterCount > 0 && (
-                  <TouchableOpacity onPress={resetDraftFilters}>
-                    <Text style={styles.modalReset}>Reset</Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity
-                  style={styles.modalClose}
-                  onPress={() => setFilterModalVisible(false)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Close filter options"
-                >
-                  <X color={colors.text} size={20} />
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.modalScroll}
-            >
-              {/* Sort */}
-              <Text style={styles.filterGroupLabel}>Sort By</Text>
-              <View style={styles.chipWrap}>
-                {SORT_OPTIONS.map((opt) => {
-                  const active = draftSort === opt.id;
-                  return (
-                    <TouchableOpacity
-                      key={opt.id}
-                      style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => {
-                        setDraftSort(opt.id);
-                        setDraftSortExplicit(true);
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && styles.chipTextActive,
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              {/* Developer / Producer (when filtered via Details) */}
-              {draftProducer && (
-                <>
-                  <Text style={styles.filterGroupLabel}>Developer</Text>
-                  <View style={styles.selectedTagRow}>
-                    <View style={styles.selectedTagPill}>
-                      <Building2 color={colors.secondary} size={13} />
-                      <Text style={styles.selectedTagText}>
-                        {draftProducer.name}
-                      </Text>
-                    </View>
-                    <TouchableOpacity onPress={() => setDraftProducer(null)}>
-                      <Text style={styles.removeTagLink}>Remove</Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              )}
-
-              {/* Tag Picker */}
-              <Text style={styles.filterGroupLabel}>Tag</Text>
-              {draftTag ? (
-                <View style={styles.selectedTagRow}>
-                  <View style={styles.selectedTagPill}>
-                    <TagIcon color={colors.primary} size={13} />
-                    <Text style={styles.selectedTagText}>{draftTag.name}</Text>
-                  </View>
-                  <TouchableOpacity onPress={() => setDraftTag(null)}>
-                    <Text style={styles.removeTagLink}>Remove</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : (
-                <View>
-                  <View style={styles.tagInputBox}>
-                    <Search color={colors.textMuted} size={15} />
-                    <TextInput
-                      style={styles.tagInput}
-                      placeholder="Search tags (e.g. Mystery, Time Travel)..."
-                      placeholderTextColor={colors.textMuted}
-                      value={tagQuery}
-                      onChangeText={setTagQuery}
-                      autoCapitalize="none"
-                    />
-                    {loadingTags && (
-                      <ActivityIndicator size="small" color={colors.primary} />
-                    )}
-                  </View>
-                  {tagResults.length > 0 && (
-                    <View style={styles.tagSuggestions}>
-                      {tagResults.slice(0, 8).map((tag) => (
-                        <TouchableOpacity
-                          key={tag.id}
-                          style={styles.tagSuggestionItem}
-                          onPress={() => {
-                            setDraftTag({ id: tag.id, name: tag.name });
-                            setTagQuery('');
-                            setTagResults([]);
-                          }}
-                        >
-                          <Text style={styles.tagSuggestionName}>
-                            {tag.name}
-                          </Text>
-                          {tag.vn_count !== undefined && (
-                            <Text style={styles.tagSuggestionCount}>
-                              {tag.vn_count} VNs
-                            </Text>
-                          )}
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  )}
-                </View>
-              )}
-
-              {/* Length */}
-              <Text style={styles.filterGroupLabel}>Playtime Length</Text>
-              <View style={styles.chipWrap}>
-                {FILTER_LENGTHS.map((len) => {
-                  const active = draftLength === len.id;
-                  return (
-                    <TouchableOpacity
-                      key={len.id}
-                      style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setDraftLength(active ? null : len.id)}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && styles.chipTextActive,
-                        ]}
-                      >
-                        {len.label} ({len.sub})
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              {/* Language */}
-              <Text style={styles.filterGroupLabel}>Language</Text>
-              <View style={styles.chipWrap}>
-                {draftLanguage &&
-                  !FILTER_LANGUAGES.some((l) => l.id === draftLanguage) && (
-                    <TouchableOpacity
-                      style={[styles.chip, styles.chipActive]}
-                      onPress={() => setDraftLanguage(null)}
-                    >
-                      <Text style={[styles.chipText, styles.chipTextActive]}>
-                        {formatLanguage(draftLanguage)}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                {FILTER_LANGUAGES.map((lang) => {
-                  const active = draftLanguage === lang.id;
-                  return (
-                    <TouchableOpacity
-                      key={lang.id}
-                      style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setDraftLanguage(active ? null : lang.id)}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && styles.chipTextActive,
-                        ]}
-                      >
-                        {lang.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              {/* Platform */}
-              <Text style={styles.filterGroupLabel}>Platform</Text>
-              <View style={styles.chipWrap}>
-                {draftPlatform &&
-                  !FILTER_PLATFORMS.some((p) => p.id === draftPlatform) && (
-                    <TouchableOpacity
-                      style={[styles.chip, styles.chipActive]}
-                      onPress={() => setDraftPlatform(null)}
-                    >
-                      <Text style={[styles.chipText, styles.chipTextActive]}>
-                        {formatPlatform(draftPlatform)}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                {FILTER_PLATFORMS.map((plat) => {
-                  const active = draftPlatform === plat.id;
-                  return (
-                    <TouchableOpacity
-                      key={plat.id}
-                      style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setDraftPlatform(active ? null : plat.id)}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && styles.chipTextActive,
-                        ]}
-                      >
-                        {plat.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              {/* Development Status */}
-              <Text style={styles.filterGroupLabel}>Development Status</Text>
-              <View style={styles.chipWrap}>
-                {[
-                  { id: 0, label: 'Finished' },
-                  { id: 1, label: 'In Development' },
-                  { id: 2, label: 'Cancelled' },
-                ].map((st) => {
-                  const active = draftDevStatus === st.id;
-                  return (
-                    <TouchableOpacity
-                      key={st.id}
-                      style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setDraftDevStatus(active ? null : st.id)}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && styles.chipTextActive,
-                        ]}
-                      >
-                        {st.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </ScrollView>
-
-            <TouchableOpacity
-              style={styles.applyBtn}
-              onPress={applyDraftFilters}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.applyBtnText}>Apply Filters</Text>
-            </TouchableOpacity>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+        initialState={filterState}
+        bottomInset={insets.bottom}
+        onClose={() => setFilterModalVisible(false)}
+        onApply={handleApplyFilters}
+      />
     </SafeAreaView>
   );
 };
@@ -1329,10 +1069,28 @@ const styles = StyleSheet.create({
     borderColor: colors.primaryBorder,
     backgroundColor: colors.primaryMuted,
   },
+  activeChipExclude: {
+    borderColor: colors.error,
+    backgroundColor: colors.errorMuted,
+  },
+  activeChipRating: {
+    borderColor: colors.gold,
+    backgroundColor: colors.goldMuted,
+  },
   activeChipText: {
     color: colors.text,
     fontSize: 12,
     fontWeight: '600',
+  },
+  activeChipExcludeText: {
+    color: colors.error,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  activeChipRatingText: {
+    color: colors.gold,
+    fontSize: 12,
+    fontWeight: '700',
   },
   resetChip: {
     flexDirection: 'row',
@@ -1452,58 +1210,6 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     gap: spacing.sm,
   },
-  charRowCard: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: borderRadius.lg,
-    overflow: 'hidden',
-    alignItems: 'center',
-    marginBottom: spacing.sm,
-  },
-  charAvatar: {
-    width: 68,
-    height: 86,
-  },
-  charRowBody: {
-    flex: 1,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  charName: {
-    color: colors.text,
-    fontSize: 15.5,
-    fontWeight: '800',
-    marginBottom: 2,
-  },
-  charOriginal: {
-    color: colors.textMuted,
-    fontSize: 12.5,
-    marginBottom: 6,
-  },
-  charVnRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  charVnTitle: {
-    flex: 1,
-    color: colors.secondary,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  charRolePill: {
-    backgroundColor: colors.accentMuted,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: borderRadius.xs,
-  },
-  charRoleText: {
-    color: colors.accent,
-    fontSize: 10.5,
-    fontWeight: '700',
-  },
   centerContainer: {
     flex: 1,
     justifyContent: 'center',
@@ -1547,168 +1253,5 @@ const styles = StyleSheet.create({
   footerLoader: {
     paddingVertical: spacing.md,
     alignItems: 'center',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.72)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: borderRadius.xl,
-    borderTopRightRadius: borderRadius.xl,
-    maxHeight: '85%',
-    borderTopWidth: 1,
-    borderColor: colors.borderStrong,
-    paddingTop: spacing.md,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.md,
-    borderBottomWidth: 1,
-    borderColor: colors.border,
-  },
-  modalTitle: {
-    color: colors.text,
-    fontSize: 20,
-    fontWeight: '800',
-  },
-  modalHeaderActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  modalReset: {
-    color: colors.primary,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  modalClose: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: colors.surfaceElevated,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modalScroll: {
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.lg,
-  },
-  filterGroupLabel: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: '800',
-    marginTop: spacing.md + 4,
-    marginBottom: spacing.sm,
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
-  chip: {
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: borderRadius.round,
-  },
-  chipActive: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
-  },
-  chipText: {
-    color: colors.textSecondary,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  chipTextActive: {
-    color: '#FFF',
-    fontWeight: '700',
-  },
-  selectedTagRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-    borderRadius: borderRadius.md,
-    padding: spacing.sm + 4,
-  },
-  selectedTagPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  selectedTagText: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  removeTagLink: {
-    color: colors.error,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  tagInputBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: borderRadius.md,
-    paddingHorizontal: spacing.md,
-    height: 44,
-  },
-  tagInput: {
-    flex: 1,
-    color: colors.text,
-    fontSize: 14,
-  },
-  tagSuggestions: {
-    marginTop: spacing.xs,
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: borderRadius.md,
-    overflow: 'hidden',
-  },
-  tagSuggestionItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderColor: colors.border,
-  },
-  tagSuggestionName: {
-    color: colors.text,
-    fontSize: 13.5,
-    fontWeight: '600',
-  },
-  tagSuggestionCount: {
-    color: colors.textMuted,
-    fontSize: 11.5,
-  },
-  applyBtn: {
-    marginHorizontal: spacing.lg,
-    marginTop: spacing.sm,
-    backgroundColor: colors.primary,
-    paddingVertical: 14,
-    borderRadius: borderRadius.lg,
-    alignItems: 'center',
-  },
-  applyBtnText: {
-    color: '#FFF',
-    fontSize: 15.5,
-    fontWeight: '800',
   },
 });
