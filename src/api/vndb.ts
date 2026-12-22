@@ -386,6 +386,34 @@ export interface UserListEntry {
   vn?: VN;
 }
 
+export interface StaffAlias {
+  aid: number;
+  name: string;
+  latin?: string | null;
+  ismain: boolean;
+}
+
+export interface StaffDetail {
+  id: string;
+  aid: number;
+  ismain: boolean;
+  name: string;
+  original?: string | null;
+  lang?: string | null;
+  gender?: 'm' | 'f' | string | null;
+  description?: string | null;
+  aliases?: StaffAlias[];
+  extlinks?: ExtLink[];
+}
+
+export interface StaffVNCredit extends VN {
+  staff?: {
+    id: string;
+    role: string;
+    note?: string | null;
+  }[];
+}
+
 // --- Field Presets ---
 
 // Lean card projection (omits bulky description for Search/Profile lists)
@@ -407,6 +435,14 @@ const CHARACTER_DETAIL_FIELDS =
 
 const RELEASE_FIELDS =
   'id, title, alttitle, released, languages{lang,mtl,main}, platforms, minage, official, freeware, patch, has_ero, uncensored, voiced, engine, resolution, notes, producers{id,name,developer,publisher}, extlinks{url,label,name}';
+
+const STAFF_DETAIL_FIELDS =
+  'id, aid, ismain, name, original, lang, gender, description, extlinks{url,label,name}, aliases{aid,name,latin,ismain}';
+
+const STAFF_VN_FIELDS = `${VN_CARD_FIELDS}, staff{id,role,note}`;
+
+const STAFF_CHARACTER_FIELDS =
+  'id, name, original, image{id,url,dims,sexual,violence}, vns{id,title,role,rating,spoiler}';
 
 // --- Discovery & Browse Calls ---
 
@@ -492,6 +528,11 @@ export interface AdvancedSearchParams {
   language?: string | null;
   length?: number | null;
   tagId?: string | null;
+  includeTagIds?: string[];
+  excludeTagIds?: string[];
+  minYear?: number | null;
+  maxYear?: number | null;
+  minRating?: number | null;
   producerId?: string | null;
   devStatus?: number | null;
   signal?: AbortSignal;
@@ -507,6 +548,11 @@ export const searchVNsAdvanced = async ({
   language,
   length,
   tagId,
+  includeTagIds,
+  excludeTagIds,
+  minYear,
+  maxYear,
+  minRating,
   producerId,
   devStatus,
   signal,
@@ -526,9 +572,30 @@ export const searchVNsAdvanced = async ({
   if (length) {
     predicates.push(['length', '=', length]);
   }
-  if (tagId) {
-    predicates.push(['tag', '=', [tagId, 0, 1.0]]);
+
+  // Combine legacy single tagId and multi-tag includeTagIds without duplicates
+  const allIncludeTags = new Set<string>(includeTagIds ?? []);
+  if (tagId) allIncludeTags.add(tagId);
+  for (const tid of allIncludeTags) {
+    predicates.push(['tag', '=', [tid, 0, 1.0]]);
   }
+
+  for (const tid of excludeTagIds ?? []) {
+    if (!allIncludeTags.has(tid)) {
+      predicates.push(['tag', '!=', tid]);
+    }
+  }
+
+  if (typeof minYear === 'number' && Number.isFinite(minYear) && minYear >= 1970) {
+    predicates.push(['released', '>=', `${Math.floor(minYear)}-01-01`]);
+  }
+  if (typeof maxYear === 'number' && Number.isFinite(maxYear) && maxYear >= 1970) {
+    predicates.push(['released', '<=', `${Math.floor(maxYear)}-12-31`]);
+  }
+  if (typeof minRating === 'number' && Number.isFinite(minRating) && minRating >= 1) {
+    predicates.push(['rating', '>=', Math.round(minRating * 10)]);
+  }
+
   if (producerId) {
     predicates.push(['developer', '=', ['id', '=', producerId]]);
   }
@@ -672,6 +739,115 @@ export const fetchVNQuotes = async (vnId: string, signal?: AbortSignal) => {
     reverse: true,
     results: 5,
     fields: 'id, quote, score, character{id,name}',
+    signal,
+  });
+};
+
+export const fetchSimilarVNs = async (
+  vnId: string,
+  tagIds: string[],
+  results: number = 10,
+  signal?: AbortSignal
+): Promise<VN[]> => {
+  const uniqueTags = Array.from(new Set(tagIds.filter(Boolean))).slice(0, 3);
+  if (uniqueTags.length === 0) return [];
+
+  const predicates: unknown[][] = [
+    ['id', '!=', vnId],
+    ['votecount', '>=', 20],
+    ...uniqueTags.map((tid) => ['tag', '=', [tid, 0, 1.5]]),
+  ];
+
+  const data = await fetchVndb<VN>({
+    endpoint: 'vn',
+    filters: ['and', ...predicates],
+    sort: 'rating',
+    reverse: true,
+    results,
+    page: 1,
+    fields: VN_CARD_FIELDS,
+    signal,
+  });
+
+  if (data.results.length >= 4 || uniqueTags.length <= 1) {
+    return data.results;
+  }
+
+  // Broaden gracefully to the primary tag when multi-tag intersection is sparse
+  const fallback = await fetchVndb<VN>({
+    endpoint: 'vn',
+    filters: [
+      'and',
+      ['id', '!=', vnId],
+      ['votecount', '>=', 20],
+      ['tag', '=', [uniqueTags[0], 0, 1.5]],
+    ],
+    sort: 'rating',
+    reverse: true,
+    results,
+    page: 1,
+    fields: VN_CARD_FIELDS,
+    signal,
+  });
+  return fallback.results;
+};
+
+export const fetchStaffDetails = async (
+  staffId: string,
+  signal?: AbortSignal
+): Promise<StaffDetail | null> => {
+  const mainRes = await fetchVndb<StaffDetail>({
+    endpoint: 'staff',
+    filters: ['and', ['id', '=', staffId], ['ismain', '=', 1]],
+    results: 1,
+    fields: STAFF_DETAIL_FIELDS,
+    signal,
+  });
+  if (mainRes.results[0]) return mainRes.results[0];
+
+  // Fallback without ismain filter in case entry has non-standard alias setup
+  const fallbackRes = await fetchVndb<StaffDetail>({
+    endpoint: 'staff',
+    filters: ['id', '=', staffId],
+    results: 1,
+    fields: STAFF_DETAIL_FIELDS,
+    signal,
+  });
+  return fallbackRes.results[0] || null;
+};
+
+export const fetchStaffVNs = async (
+  staffId: string,
+  page: number = 1,
+  results: number = 24,
+  signal?: AbortSignal
+) => {
+  return fetchVndb<StaffVNCredit>({
+    endpoint: 'vn',
+    filters: ['staff', '=', ['id', '=', staffId]],
+    sort: 'rating',
+    reverse: true,
+    results,
+    page,
+    fields: STAFF_VN_FIELDS,
+    signal,
+  });
+};
+
+export const fetchStaffVoicedCharacters = async (
+  staffId: string,
+  page: number = 1,
+  results: number = 24,
+  signal?: AbortSignal
+) => {
+  return fetchVndb<Character>({
+    endpoint: 'character',
+    filters: ['seiyuu', '=', ['id', '=', staffId]],
+    sort: 'id',
+    reverse: false,
+    results,
+    page,
+    fields: STAFF_CHARACTER_FIELDS,
     signal,
   });
 };

@@ -70,3 +70,22 @@ jest.mock('lucide-react-native', () => {
     }
   );
 });
+
+jest.mock('expo-network', () => ({
+  useNetworkState: jest.fn(() => ({
+    isConnected: true,
+    isInternetReachable: true,
+    type: 'WIFI',
+  })),
+  getNetworkStateAsync: jest.fn(async () => ({
+    isConnected: true,
+    isInternetReachable: true,
+    type: 'WIFI',
+  })),
+  NetworkStateType: {
+    NONE: 'NONE',
+    UNKNOWN: 'UNKNOWN',
+    CELLULAR: 'CELLULAR',
+    WIFI: 'WIFI',
+  },
+}));

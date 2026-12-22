@@ -26,6 +26,16 @@ export type RootStackParamList = {
   CharacterDetails: {
     character?: Character;
     characterId?: string;
-    voiceActors?: { name: string; original?: string | null; note?: string | null }[];
+    voiceActors?: {
+      id?: string;
+      name: string;
+      original?: string | null;
+      note?: string | null;
+    }[];
+  };
+  StaffDetails: {
+    staffId: string;
+    staffName?: string;
+    staffOriginal?: string | null;
   };
 };
